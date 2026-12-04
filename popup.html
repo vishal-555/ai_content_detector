@@ -6,20 +6,16 @@
 </head>
 <body>
   <main id="grid" class="grid">
-    <section class="cell">
-      <div class="label">AI SHARE OF TEXT <span class="dim">(ROUGH)</span></div>
-      <div id="bars" class="bars" title="Text map: each bar is a slice of the text, start to end"></div>
-      <div class="split"><span id="share" class="share">--</span><span>OF TEXT LOOKS AI</span></div>
-      <div class="legend"><i class="sw ai"></i>AI <i class="sw unsure"></i>UNSURE <i class="sw human"></i>HUMAN</div>
-      <div id="line" class="bottom line">STARTING ...</div>
-    </section>
-
-    <section class="cell score">
-      <div class="label">WHOLE-TEXT SCORE</div>
-      <div id="prob" class="big tone">--</div>
-      <div class="bottom small">
-        <div>AI PROBABILITY</div>
-        <div class="dim">THE MAIN VERDICT. READS THE WHOLE TEXT AT ONCE.</div>
+    <section class="cell result">
+      <div class="label">AI PROBABILITY <span class="dim">(WHOLE TEXT)</span></div>
+      <div class="headline">
+        <div id="prob" class="big tone">--</div>
+        <div id="line" class="line">STARTING ...</div>
+      </div>
+      <div id="bars" class="bars" title="Section map: each bar is a slice of the text, from start to end"></div>
+      <div class="mapfoot">
+        <span id="mapnote">SECTION MAP (ROUGH)</span>
+        <span class="legend"><i class="sw ai"></i>AI <i class="sw unsure"></i>UNSURE <i class="sw human"></i>HUMAN</span>
       </div>
     </section>
 
@@ -40,6 +36,7 @@
         <button id="scanPaste">SCAN PASTED TEXT</button>
         <button id="compare">COMPARE ON PANGRAM</button>
       </div>
+      <div class="hint small dim">A SCAN KEEPS RUNNING WHEN YOU CLOSE THIS POPUP. THE ICON SHOWS ... UNTIL THE SCORE IS READY.</div>
     </section>
   </main>
   <script type="module" src="popup.js"></script>

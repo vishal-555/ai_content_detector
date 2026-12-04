@@ -32,45 +32,53 @@ body {
 .cell {
   display: flex; flex-direction: column;
   padding: 16px 18px; min-height: 172px;
-  border-right: 1px solid var(--line); border-bottom: 1px solid var(--line);
+  border-right: 1px solid var(--line);
 }
-.cell:nth-child(2n) { border-right: 0; }
-.cell:nth-child(n+3) { border-bottom: 0; }
-/* Tint the score panel with the verdict color. */
-.cell.score { transition: background .3s; }
-.grid.ai .cell.score { background: color-mix(in srgb, var(--ai) 10%, var(--panel)); }
-.grid.unsure .cell.score { background: color-mix(in srgb, var(--unsure) 9%, var(--panel)); }
-.grid.human .cell.score { background: color-mix(in srgb, var(--human) 8%, var(--panel)); }
+.cell:last-child { border-right: 0; }
+/* The result panel spans the top row and is tinted with the verdict color. */
+.cell.result {
+  grid-column: 1 / -1; min-height: 0;
+  border-right: 0; border-bottom: 1px solid var(--line);
+  transition: background .3s;
+}
+.grid.ai .cell.result { background: color-mix(in srgb, var(--ai) 10%, var(--panel)); }
+.grid.unsure .cell.result { background: color-mix(in srgb, var(--unsure) 9%, var(--panel)); }
+.grid.human .cell.result { background: color-mix(in srgb, var(--human) 8%, var(--panel)); }
 
 .label { font-size: 12px; margin-bottom: 10px; }
 .small { font-size: 10.5px; }
 .dim { color: var(--dim); }
-.bottom { margin-top: auto; padding-top: 10px; }
 .big { font-size: 44px; font-weight: 600; letter-spacing: .01em; line-height: 1.1; }
 
-/* Text map / progress bar: white while working, colored by section when done */
-.bars { display: flex; gap: 3px; height: 40px; }
+/* Score and verdict side by side. The score keeps a fixed width so "100%" doesn't move the verdict. */
+.headline { display: flex; align-items: center; gap: 18px; min-height: 50px; }
+.headline .big { flex: none; min-width: 2.6em; }
+.headline .line { flex: 1; }
+
+/* Section map / progress bar: white while working, colored by section when done */
+.bars { display: flex; gap: 3px; height: 28px; margin-top: 12px; }
 .bars i { flex: 1; background: var(--off); }
 .bars i.on { background: var(--text); }
 .bars i.ai { background: var(--ai); }
 .bars i.unsure { background: var(--unsure); }
 .bars i.human { background: var(--human); opacity: .5; }
-/* While the model loads (no exact progress available), a light sweeps across the bar. */
-.bars.working i { animation: sweep 1.6s ease-in-out infinite; animation-delay: calc(var(--i) * 25ms); }
+/* While the model loads or a scan waits (no exact progress), a light sweeps across the bar. */
+.bars.working i { animation: sweep 1.6s ease-in-out infinite; animation-delay: calc(var(--i) * 19ms); }
 @keyframes sweep { 0%, 60%, 100% { background: var(--off); } 25% { background: var(--text); } }
-.split { display: flex; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 13px; }
-.share { font-weight: 600; }
-.share.hot { color: var(--ai); }
-.legend { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 10.5px; color: var(--dim); }
+.mapfoot {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  margin-top: 6px; font-size: 10.5px; color: var(--dim);
+}
+.legend { display: flex; align-items: center; gap: 6px; flex: none; }
 .sw { display: inline-block; width: 8px; height: 8px; margin-left: 6px; }
 .sw:first-child { margin-left: 0; }
 .sw.ai { background: var(--ai); }
 .sw.unsure { background: var(--unsure); }
 .sw.human { background: var(--human); opacity: .5; }
 
-/* Verdict line: status while working, the colored verdict when done, errors in red */
+/* Status line: status while working, the colored verdict when done, errors in red */
 .line { font-size: 12px; color: var(--dim); }
-.line.verdict { color: var(--tone, var(--text)); font-weight: 600; }
+.line.verdict { color: var(--tone, var(--text)); font-weight: 600; font-size: 14px; }
 .line.err { color: var(--ai); }
 
 /* Text details */
@@ -81,6 +89,7 @@ textarea {
 }
 textarea::placeholder { color: #5c5c5c; }
 textarea:focus { outline: none; border-color: var(--dim); }
+.split { display: flex; justify-content: space-between; gap: 12px; }
 .bottomRow { margin-top: auto; font-size: 10.5px; }
 
 /* Actions */
@@ -91,3 +100,4 @@ button {
 }
 button:hover:not(:disabled) { background: var(--text); color: var(--panel); }
 button:disabled { opacity: .35; cursor: default; }
+.hint { margin-top: auto; padding-top: 10px; line-height: 1.4; }

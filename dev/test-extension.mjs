@@ -1,11 +1,13 @@
 // End-to-end test of the real extension in Chrome: loads it, serves test articles from a
 // local server (127.0.0.1 only), clicks the toolbar icon, scans, and checks the per-tab
-// memory and that the model stays loaded. Uses a fresh temporary Chrome profile.
+// memory, the toolbar icon symbols, scans that go on after the popup closes, and that the
+// model stays loaded. Uses a fresh temporary Chrome profile.
 //
 // Usage: node test-extension.mjs gpu           (graphics chip, if available)
 //        node test-extension.mjs cpu           (graphics chip disabled: tests the CPU fallback)
 //        node test-extension.mjs gpu offline   (every hostname blocked: proves scans need no internet)
 // Chrome path: set CHROME_PATH, or the default Windows install location is used.
+// Each line shows what happened; lines marked FAIL did not match what was expected.
 import puppeteer from 'puppeteer-core';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -21,11 +23,22 @@ fs.mkdirSync(shots, { recursive: true });
 const read = (f) => fs.readFileSync(new URL(f, corpus), 'utf8');
 const log = (...a) => console.log(...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let failures = 0;
+function expect(ok, what) {
+  if (!ok) failures++;
+  log(`   ${ok ? 'ok' : 'FAIL'}: ${what}`);
+}
 
-// A tiny site with three articles.
+// A tiny site with a few articles.
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 const article = (title, text) => `<!doctype html><meta charset="utf-8"><title>${title}</title><body><nav>Home About</nav><article>${text.split(/\n\n+/).map((p) => `<p>${esc(p)}</p>`).join('')}</article></body>`;
-const site = { '/ai.html': article('AI post', read('ai_blog.txt')), '/human.html': article('Human post', read('human_substack.txt')), '/essay.html': article('Essay', read('human_pg_early.txt')) };
+const site = {
+  '/ai.html': article('AI post', read('ai_blog.txt')),
+  '/ai2.html': article('AI report', read('ai_report.txt')),
+  '/human.html': article('Human post', read('human_substack.txt')),
+  '/essay.html': article('Essay', read('human_pg_early.txt')),
+  '/short.html': article('Short note', 'Back soon. The shop is closed for the holiday.'),
+};
 const server = http.createServer((req, res) => {
   const body = site[new URL(req.url, 'http://x').pathname];
   res.writeHead(body ? 200 : 404, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -54,7 +67,9 @@ async function openPopup(tabPage) { // simulates clicking the toolbar icon on th
   await ext.triggerAction(tabPage);
   const p = await (await found).asPage();
   p.on('pageerror', (e) => log('   [popup error]', String(e).slice(0, 300)));
-  await p.waitForFunction(() => !/STARTING/.test(document.getElementById('line')?.textContent ?? 'STARTING'), { timeout: 120000, polling: 50 });
+  // Ready when both the status line and the engine field have left "STARTING".
+  await p.waitForFunction(() => !/STARTING/.test(document.getElementById('line')?.textContent ?? 'STARTING')
+    && !/STARTING/.test(document.getElementById('engine')?.textContent ?? 'STARTING'), { timeout: 120000, polling: 50 });
   openSec = ((Date.now() - t0) / 1000).toFixed(1);
   return p;
 }
@@ -65,14 +80,28 @@ const snap = (p) => p.evaluate(() => {
     const c = b.className || '-';
     if (runs.length && runs[runs.length - 1][0] === c) runs[runs.length - 1][1]++; else runs.push([c, 1]);
   }
-  return { line: t('line'), prob: t('prob'), share: t('share'), tokens: t('tokens'), source: t('source'), engine: t('engine'), map: runs.map(([c, n]) => `${c}x${n}`).join(' ') };
+  return { line: t('line'), prob: t('prob'), tokens: t('tokens'), source: t('source'), engine: t('engine'), mapnote: t('mapnote'), map: runs.map(([c, n]) => `${c}x${n}`).join(' ') };
 });
 const engineStatus = (p) => p.evaluate(async () => (await chrome.runtime.sendMessage({ target: 'offscreen', type: 'status' }))?.data);
+const tabIdOf = (p) => p.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0].id);
+const badgeOf = (p, tabId) => p.evaluate((t) => chrome.action.getBadgeText({ tabId: t }), tabId);
+const titleOf = (p, tabId) => p.evaluate((t) => chrome.action.getTitle({ tabId: t }), tabId);
+const isDone = (s) => /^\d[\d,]* TOKENS \//.test(s.tokens);
+const scoreOf = (s) => s.prob.replace('%', '');
 async function scanTab(p) {
   const t0 = Date.now();
   await p.click('#scanTab');
   await p.waitForFunction(() => /^\d[\d,]* TOKENS \//.test(document.getElementById('tokens').textContent) || document.getElementById('line').classList.contains('err'), { timeout: 900000, polling: 200 });
   return ((Date.now() - t0) / 1000).toFixed(1);
+}
+async function waitIdle(p, maxSec = 180) { // until the engine has no scan running or waiting
+  const t0 = Date.now();
+  for (;;) {
+    const s = await engineStatus(p);
+    if (s && !s.busy && !s.waiting) return ((Date.now() - t0) / 1000).toFixed(1);
+    if ((Date.now() - t0) / 1000 > maxSec) throw new Error('the engine stayed busy');
+    await sleep(250);
+  }
 }
 
 log(`=== ${mode.toUpperCase()} RUN${offline ? ' (OFFLINE)' : ''} ===`);
@@ -80,24 +109,32 @@ const tab1 = await browser.newPage();
 await tab1.goto(`${base}/ai.html`);
 if (offline) {
   const reach = await tab1.evaluate(() => fetch('https://huggingface.co/', { mode: 'no-cors' }).then(() => 'REACHABLE', () => 'blocked'));
-  log(`0. internet check: huggingface.co is ${reach}${reach === 'REACHABLE' ? ' - the offline setting did not work, so this run proves nothing' : ''}`);
+  log(`0. internet check: huggingface.co is ${reach}`);
+  expect(reach === 'blocked', 'the internet is blocked, so this run proves scans work offline');
 }
 let p = await openPopup(tab1);
+const id1 = await tabIdOf(p);
 log(`1. first popup open: shown in ${openSec}s ->`, (await snap(p)).line);
 await p.close();
 await sleep(1500);
 p = await openPopup(tab1);
 log(`   reopened while the model loads: shown in ${openSec}s ->`, (await snap(p)).line);
 let sec = await scanTab(p);
-log(`2. first scan (includes model load): ${sec}s ->`, JSON.stringify(await snap(p)));
+let s = await snap(p);
+log(`2. first scan (includes model load): ${sec}s ->`, JSON.stringify(s));
+expect(isDone(s), 'the scan finished');
+expect(await badgeOf(p, id1) === scoreOf(s), `the icon shows the score: "${await badgeOf(p, id1)}" (tooltip: ${await titleOf(p, id1)})`);
 const st = await engineStatus(p);
 log('   engine:', JSON.stringify(st), '| browser cache entries:', JSON.stringify(await p.evaluate(() => caches.keys())));
 await p.screenshot({ path: fileURLToPath(new URL(`${mode}_ai.png`, shots)) });
 await p.close();
 
 p = await openPopup(tab1);
-log(`3. reopened on the same tab: shown in ${openSec}s ->`, JSON.stringify(await snap(p)));
-log(`   model still loaded: ${(await engineStatus(p)).loaded}`);
+s = await snap(p);
+log(`3. reopened on the same tab: shown in ${openSec}s ->`, JSON.stringify(s));
+expect(/SAVED/.test(s.tokens), 'the saved result shows');
+const st3 = await engineStatus(p);
+expect(st3.loaded && !st3.busy, 'the model is still loaded, and opening the popup did not start a scan');
 sec = await scanTab(p);
 log(`4. rescan with the model already loaded: ${sec}s ->`, (await snap(p)).line);
 await p.close();
@@ -106,27 +143,36 @@ if (mode === 'gpu') {
   await tab1.goto(`${base}/human.html`);
   p = await openPopup(tab1);
   log('5. same tab, different page:', (await snap(p)).line);
+  expect(await badgeOf(p, id1) === '', `Chrome removed the old score from the icon: "${await badgeOf(p, id1)}"`);
   sec = await scanTab(p);
-  log(`   scanned the human page in ${sec}s ->`, JSON.stringify(await snap(p)));
+  s = await snap(p);
+  log(`   scanned the human page in ${sec}s ->`, JSON.stringify(s));
+  expect(await badgeOf(p, id1) === scoreOf(s), `the icon shows the new score: "${await badgeOf(p, id1)}"`);
   await p.screenshot({ path: fileURLToPath(new URL(`${mode}_human.png`, shots)) });
   await p.close();
 
   const tab2 = await browser.newPage();
   await tab2.goto(`${base}/essay.html`);
   p = await openPopup(tab2);
+  const id2 = await tabIdOf(p);
   log('6. new tab, never scanned:', (await snap(p)).line);
   sec = await scanTab(p);
-  log(`   scanned the essay in ${sec}s ->`, JSON.stringify(await snap(p)));
+  s = await snap(p);
+  log(`   scanned the essay in ${sec}s ->`, JSON.stringify(s));
+  await p.screenshot({ path: fileURLToPath(new URL(`${mode}_essay.png`, shots)) });
   await p.close();
   await tab2.goto(`${base}/essay.html#part-2`);
   await sleep(300);
   p = await openPopup(tab2);
-  log('7. same page, #fragment changed (result should stay):', (await snap(p)).tokens);
+  log('7. same page, #fragment changed:', (await snap(p)).tokens);
+  expect(/SAVED/.test((await snap(p)).tokens), 'the result stays');
+  log(`   icon after the #fragment change: "${await badgeOf(p, id2)}"`);
   const before = Object.keys(await p.evaluate(() => chrome.storage.session.get(null)));
   await tab1.close();
   await sleep(500);
   const after = Object.keys(await p.evaluate(() => chrome.storage.session.get(null)));
   log(`8. saved results before closing tab 1: ${JSON.stringify(before)}, after: ${JSON.stringify(after)}`);
+  expect(!after.includes(`tab:${id1}`), 'closing a tab removes its saved result');
   await p.close();
 
   const tab3 = await browser.newPage();
@@ -135,11 +181,143 @@ if (mode === 'gpu') {
   await p.click('#scanTab');
   await sleep(300);
   await p.close();
-  log('9. started a scan and closed the popup right away');
+  log('9. started a scan and closed the popup 0.3 s later');
   await sleep(15000);
   p = await openPopup(tab3);
-  log('   reopened 15s later (result should be saved):', JSON.stringify(await snap(p)));
+  s = await snap(p);
+  log('   reopened 15 s later:', JSON.stringify(s));
+  expect(isDone(s), 'the result was saved');
+  await p.close();
+
+  // ---- Scans that go on in the background, and the icon symbols ----
+  const tab4 = await browser.newPage();
+  await tab4.goto(`${base}/ai2.html`);
+  p = await openPopup(tab4);
+  const id4 = await tabIdOf(p);
+  await p.click('#scanTab');
+  await p.close(); // at once
+  log('10. clicked Scan and closed the popup at once');
+  await sleep(400);
+  p = await openPopup(tab4);
+  s = await snap(p);
+  const running = await badgeOf(p, id4);
+  log(`    0.4 s later: icon "${running}", popup: ${s.line}`);
+  expect(running === '...', 'the icon shows "..." while the scan runs');
+  await waitIdle(p);
+  await p.close();
+  p = await openPopup(tab4);
+  s = await snap(p);
+  log(`    when done: icon "${await badgeOf(p, id4)}", popup: ${s.prob} ${s.line} (${s.tokens})`);
+  expect(isDone(s) && await badgeOf(p, id4) === scoreOf(s), 'the scan finished without the popup, and the icon shows its score');
+  await p.close();
+
+  const tab5 = await browser.newPage();
+  await tab5.goto(`${base}/essay.html`);
+  p = await openPopup(tab5);
+  const id5 = await tabIdOf(p);
+  await p.click('#scanTab');
+  await p.close();
+  await tab4.bringToFront(); // do something else in another tab
+  log('11. started a scan of the essay, closed the popup and went to another tab');
+  await sleep(1000);
+  p = await openPopup(tab4);
+  log(`    from the other tab while it runs: essay tab icon "${await badgeOf(p, id5)}", this tab's icon "${await badgeOf(p, id4)}"`);
+  expect(await badgeOf(p, id5) === '...', 'the essay tab shows "..."');
+  await waitIdle(p);
+  log(`    after the scan: essay tab icon "${await badgeOf(p, id5)}"`);
+  await p.close();
+  p = await openPopup(tab5);
+  s = await snap(p);
+  log(`    back on the essay tab: ${s.prob} ${s.line} (${s.tokens})`);
+  expect(isDone(s) && await badgeOf(p, id5) === scoreOf(s), 'the result is there and matches the icon');
+  await p.close();
+
+  const tab6 = await browser.newPage();
+  await tab6.goto(`${base}/ai.html`);
+  const tab7 = await browser.newPage();
+  await tab7.goto(`${base}/ai2.html`);
+  p = await openPopup(tab6);
+  const id6 = await tabIdOf(p);
+  await p.click('#scanTab');
+  await p.close();
+  p = await openPopup(tab7);
+  const id7 = await tabIdOf(p);
+  await p.click('#scanTab');
+  await sleep(300);
+  s = await snap(p);
+  log(`12. two tabs at once. Second popup: ${s.line}; icons "${await badgeOf(p, id6)}" and "${await badgeOf(p, id7)}"`);
+  expect(/WAITING/.test(s.line), 'the second scan waits for the first');
+  await p.waitForFunction(() => /^\d[\d,]* TOKENS \//.test(document.getElementById('tokens').textContent) || document.getElementById('line').classList.contains('err'), { timeout: 120000, polling: 200 });
+  s = await snap(p);
+  log(`    second scan finished in the open popup: ${s.prob} ${s.line}; icons "${await badgeOf(p, id6)}" and "${await badgeOf(p, id7)}"`);
+  expect(isDone(s) && /^\d+$/.test(await badgeOf(p, id6)) && /^\d+$/.test(await badgeOf(p, id7)), 'both scans finished and both icons show a score');
+  await p.close();
+
+  const tab8 = await browser.newPage();
+  await tab8.goto(`${base}/essay.html`);
+  p = await openPopup(tab8);
+  const id8 = await tabIdOf(p);
+  await p.click('#scanTab');
+  await p.close();
+  await tab8.goto(`${base}/human.html`); // the tab changes page while the essay is scanned
+  p = await openPopup(tab8);
+  log(`13. scan started, then the tab went to another page. Popup during the scan: ${(await snap(p)).line}`);
+  await waitIdle(p);
+  await p.close();
+  p = await openPopup(tab8);
+  s = await snap(p);
+  log(`    after the scan: icon "${await badgeOf(p, id8)}", popup: ${s.line}`);
+  expect(await badgeOf(p, id8) === '' && /CHANGED PAGE/.test(s.line), 'the new page shows no score, and the popup says the tab changed page');
+  await p.close();
+
+  const tab9 = await browser.newPage();
+  await tab9.goto(`${base}/short.html`);
+  p = await openPopup(tab9);
+  const id9 = await tabIdOf(p);
+  await p.click('#scanTab');
+  await p.close();
+  await sleep(500);
+  p = await openPopup(tab9);
+  await waitIdle(p);
+  await p.close();
+  p = await openPopup(tab9);
+  s = await snap(p);
+  log(`14. page with too little text: icon "${await badgeOf(p, id9)}" (tooltip: ${await titleOf(p, id9)}), popup: ${s.line}`);
+  expect(await badgeOf(p, id9) === '!' && /LAST SCAN FAILED/.test(s.line), 'the icon shows "!" and the popup shows why');
+  await p.screenshot({ path: fileURLToPath(new URL(`${mode}_error.png`, shots)) });
+  await p.close();
+
+  const tab10 = await browser.newPage();
+  await tab10.goto(`${base}/short.html`);
+  p = await openPopup(tab10);
+  const id10 = await tabIdOf(p);
+  await p.$eval('#paste', (el, v) => { el.value = v; }, read('ai_essay.txt'));
+  await p.click('#scanPaste');
+  await p.close(); // at once
+  log('15. pasted a text, clicked Scan pasted text and closed the popup at once');
+  await sleep(400);
+  p = await openPopup(tab10);
+  log(`    0.4 s later: icon "${await badgeOf(p, id10)}"`);
+  await waitIdle(p);
+  await p.close();
+  p = await openPopup(tab10);
+  s = await snap(p);
+  log(`    when done: icon "${await badgeOf(p, id10)}", popup: ${s.prob} ${s.line} (${s.tokens}, from ${s.source})`);
+  expect(isDone(s) && s.source === 'PASTED TEXT' && await badgeOf(p, id10) === scoreOf(s), 'the pasted-text scan finished without the popup, and the icon shows its score');
+  await p.close();
+
+  await tab5.reload(); // the essay tab, scanned in step 11
+  p = await openPopup(tab4);
+  const cleared = await badgeOf(p, id5);
+  await p.close();
+  p = await openPopup(tab5);
+  s = await snap(p);
+  const back = await badgeOf(p, id5);
+  log(`16. reloaded the essay tab: icon "${cleared}" (seen from another tab); after opening its popup: icon "${back}", popup: ${s.tokens}`);
+  expect(/SAVED/.test(s.tokens) && back === scoreOf(s), 'the saved result shows, and opening the popup put the score back on the icon');
   await p.close();
 }
 await browser.close();
 server.close();
+log(failures ? `\n${failures} CHECK(S) FAILED` : '\nALL CHECKS PASSED');
+process.exitCode = failures ? 1 : 0;

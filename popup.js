@@ -1,36 +1,35 @@
-// Popup: collects the text and shows the result. The model runs in a hidden
-// offscreen page (offscreen.js), so it stays loaded after this popup closes.
-// Each tab's last result is kept (chrome.storage.session) until the tab closes.
+// Popup: starts scans and shows results. The scan itself runs in the background
+// (background.js hands the text to the hidden engine page, offscreen.js), so it keeps
+// going after this popup closes. The toolbar icon shows "..." while a tab's scan runs,
+// then its score. Each tab's last result is kept (chrome.storage.session) until the tab closes.
 import { labelFor, verdictFor } from './detector.js';
+import { tabKey, samePage } from './shared.js';
 
 const PANGRAM_URL = 'https://www.pangram.com/';
-const N_BARS = 48;
+const N_BARS = 64;
 const LABELS = { ai: 'AI', unsure: 'UNSURE', human: 'HUMAN' };
 const DEVICES = { webgpu: 'GPU', wasm: 'CPU' };
+const MAP_NOTE = 'SECTION MAP (ROUGH)';
+const WAITING = 'WAITING FOR ANOTHER SCAN TO FINISH ...';
 const $ = (id) => document.getElementById(id);
 const pct = (x) => `${Math.round(x * 100)}%`;
-const tabKey = (id) => `tab:${id}`;
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
-// "Same page" ignores the #fragment, so jumping around within a page keeps the result.
-function samePage(a, b) {
-  const strip = (u) => { try { const x = new URL(u); x.hash = ''; return x.href; } catch { return u || ''; } };
-  return strip(a) === strip(b);
-}
-
-let tab = null;        // the tab this popup was opened on
-let lastText = '';
-let scanning = false;  // this popup started the scan that is running
-let hasResult = false;
-let notice = '';       // shown on the verdict line when there is no result
+let tab = null;           // the tab this popup was opened on
+let lastText = '';        // text of the last scan started here, for Compare on Pangram
+let scanning = false;     // a scan of this tab is running or waiting
+let started = false;      // that scan has left the line and is running
+let hasOutcome = false;   // a result or an error is on screen
+let engineLoaded = false;
+let notice = '';          // shown on the status line when there is nothing else to show
 
 /* ---------- Visuals ---------- */
 function setLine(text, kind = '') {
   $('line').textContent = text;
-  $('line').className = `bottom line ${kind}`.trim();
+  $('line').className = `line ${kind}`.trim();
 }
 function setTone(label) { $('grid').className = label ? `grid ${label}` : 'grid'; }
-function setButtons(enabled) { for (const b of document.querySelectorAll('button')) b.disabled = !enabled; }
+function setScanButtons(enabled) { for (const id of ['scanTab', 'scanPaste']) $(id).disabled = !enabled; }
 
 // While scanning, the bar is a plain progress fill.
 function setProgress(frac) {
@@ -38,7 +37,7 @@ function setProgress(frac) {
   const lit = Math.round(frac * N_BARS);
   $('bars').querySelectorAll('i').forEach((b, i) => { b.className = i < lit ? 'on' : ''; b.title = ''; });
 }
-// While the model loads there is no exact progress, so a light sweeps across instead.
+// While the model loads or the scan waits, there is no exact progress, so a light sweeps across instead.
 function setWorking(on) {
   if (on) $('bars').querySelectorAll('i').forEach((b) => { b.className = ''; b.title = ''; });
   $('bars').classList.toggle('working', on);
@@ -56,20 +55,21 @@ function setMap(r) {
     // title is plain text (never parsed as HTML), so page text can't inject anything
     b.title = `SECTION ${idx + 1} OF ${r.sections.length}: ${LABELS[s.label]} (${pct(s.p)} AI)\n${s.text.slice(0, 160)}${s.text.length > 160 ? '...' : ''}`;
   });
+  $('mapnote').textContent = r.sections.length > 1
+    ? `${MAP_NOTE}: ${r.sections.length} SECTIONS. HOVER A BAR.`
+    : 'ONE SECTION: THE TEXT IS TOO SHORT FOR A MAP.';
 }
 
 function showVerdict(p) {
   setTone(labelFor(p));
   $('prob').textContent = pct(p);
-  setLine(`VERDICT ${verdictFor(p).toUpperCase()}`, 'verdict');
+  setLine(verdictFor(p).toUpperCase(), 'verdict');
 }
 
 function showResult(r, note = '') {
-  hasResult = true;
+  hasOutcome = true;
   showVerdict(r.pAI);
   setMap(r);
-  $('share').textContent = pct(r.aiShare);
-  $('share').classList.toggle('hot', r.aiShare > 0);
   const parts = [`${r.tokens.toLocaleString()} TOKENS`, `${r.sections.length} SECTION${r.sections.length === 1 ? '' : 'S'}`];
   if (r.truncated) parts.push('FIRST PART ONLY');
   if (note) parts.push(note);
@@ -78,123 +78,116 @@ function showResult(r, note = '') {
 }
 
 function clearResult() {
-  hasResult = false;
+  hasOutcome = false;
   setTone(null);
   setProgress(0);
   $('prob').textContent = '--';
-  $('share').textContent = '--';
-  $('share').classList.remove('hot');
+  $('mapnote').textContent = MAP_NOTE;
+}
+
+function showError(message, note = '') {
+  clearResult();
+  hasOutcome = true;
+  setLine(String(message).toUpperCase(), 'err');
+  if (note) $('tokens').textContent = note;
+}
+
+// A scan of this tab is running or waiting: show that instead of an old result.
+function showScanning(waiting) {
+  clearResult();
+  scanning = true;
+  started = !waiting;
+  setScanButtons(false);
+  $('tokens').textContent = 'SCANNING ...';
+  setWorking(true);
+  setLine(waiting ? WAITING : engineLoaded ? 'ANALYZING ...' : 'LOADING MODEL ...');
+}
+
+function scanEnded() {
+  scanning = false;
+  started = false;
+  setScanButtons(true);
 }
 
 function showEngine(s) {
+  engineLoaded = !!s.loaded;
   if (!s.loaded) { $('engine').textContent = 'LOADING'; return; }
   const name = DEVICES[s.device] || String(s.device).toUpperCase();
   $('engine').textContent = s.device === 'wasm' ? `${name} (${s.threads} THREAD${s.threads === 1 ? '' : 'S'})` : name;
   $('engine').title = `Model loaded in ${s.loadSec} s. It stays in memory for ${s.idleMinutes} min after the last scan.`;
 }
 
-/* ---------- Engine (offscreen page) ---------- */
-async function callEngine(msg) {
+/* ---------- Background script ---------- */
+async function ask(msg) {
   let r;
-  try { r = await chrome.runtime.sendMessage({ target: 'offscreen', ...msg }); } catch { throw new Error('NO_ENGINE'); }
-  if (!r) throw new Error('NO_ENGINE');
+  try { r = await chrome.runtime.sendMessage({ target: 'background', ...msg }); } catch { r = null; }
+  if (!r) throw new Error('THE EXTENSION DID NOT ANSWER. TRY RELOADING IT.');
   if (!r.ok) throw new Error(r.error);
   return r.data;
 }
 
-// Opens the offscreen page if needed and starts loading the model.
-async function startEngine() {
-  const open = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
-  if (!open.length) {
-    try {
-      await chrome.offscreen.createDocument({
-        url: 'offscreen.html',
-        reasons: ['WORKERS'],
-        justification: 'Runs the bundled AI-detection model so it stays loaded between scans.',
-      });
-    } catch (e) {
-      if (!/single offscreen/i.test(String(e?.message || e))) throw e;
-    }
-  }
-  for (let i = 0; i < 50; i++) {
-    try { return await callEngine({ type: 'preload' }); } catch (e) { if (e.message !== 'NO_ENGINE') throw e; }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error('THE DETECTION ENGINE DID NOT START. TRY RELOADING THE EXTENSION.');
-}
-
+// Progress and results from the engine page. They arrive only while this popup is open;
+// a result that ends while it is closed is saved, and shown the next time it opens.
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.target !== 'popup') return;
-  const forThisTab = scanning || (tab && msg.tabId === tab.id);
+  // A scan is "mine" if it is for this tab and for the page the tab shows now.
+  const mine = tab != null && msg.tabId === tab.id && samePage(msg.url, tab.url);
   if (msg.type === 'loading') {
+    engineLoaded = false;
     $('engine').textContent = 'LOADING';
-    if (!hasResult) { setWorking(true); setLine('LOADING MODEL ...'); }
+    if (scanning ? started : !hasOutcome) { setWorking(true); setLine('LOADING MODEL ...'); }
   } else if (msg.type === 'ready') {
     showEngine(msg.status);
-    if (!hasResult && !scanning) { setProgress(0); setLine(notice || 'READY. SCAN THIS TAB OR PASTE TEXT.'); }
-  } else if (msg.type === 'scanning' && forThisTab) {
+    if (scanning && started) setLine('ANALYZING ...');
+    else if (!scanning && !hasOutcome) { setProgress(0); setLine(notice || 'READY. SCAN THIS TAB OR PASTE TEXT.'); }
+  } else if (msg.type === 'scan-started' && mine) {
+    started = true;
+    setWorking(true);
+    setLine(engineLoaded ? 'ANALYZING ...' : 'LOADING MODEL ...');
+  } else if (msg.type === 'scanning' && mine) {
     setProgress(msg.frac);
     if (msg.whole !== undefined) showVerdict(msg.whole); // the verdict is ready before the map
     else setLine(`ANALYZING ... ${pct(msg.frac)}`);
-  } else if (msg.type === 'done' && !scanning && tab && msg.tabId === tab.id) {
-    showResult(msg.result); // a scan for this tab finished after the popup was reopened
-  } else if (msg.type === 'error') {
-    setLine(String(msg.error).toUpperCase(), 'err');
+  } else if (msg.type === 'done' && mine) {
+    scanEnded();
+    showResult(msg.result);
+  } else if (msg.type === 'error' && mine) {
+    scanEnded();
+    showError(msg.error);
+  } else if (msg.type === 'error' && msg.tabId == null) {
+    $('engine').textContent = 'ERROR';
+    if (!hasOutcome && !scanning) setLine(String(msg.error).toUpperCase(), 'err');
   }
 });
 
-/* ---------- Text sources ---------- */
-// Runs inside the page only when you click (activeTab permission).
-function grabPageText() {
-  const el = document.activeElement;
-  if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') && el.selectionEnd > el.selectionStart) {
-    return { text: el.value.slice(el.selectionStart, el.selectionEnd), source: 'SELECTION' };
-  }
-  const sel = String(window.getSelection() || '').trim();
-  if (sel.length > 0) return { text: sel, source: 'SELECTION' };
-  const main = document.querySelector('article, main, [role="main"]');
-  return { text: (main || document.body).innerText, source: main ? 'MAIN CONTENT' : 'WHOLE PAGE' };
-}
-
-async function getTabText() {
-  const t = tab ?? (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
-  if (!t?.id || /^(chrome|edge|about|devtools|chrome-extension):/.test(t.url || '')) {
-    throw new Error("CAN'T READ THIS KIND OF PAGE. PASTE THE TEXT INSTEAD.");
-  }
-  const results = await chrome.scripting.executeScript({ target: { tabId: t.id }, func: grabPageText });
-  const r = results?.[0]?.result;
-  if (!r || !r.text.trim()) throw new Error('NO READABLE TEXT FOUND. HIGHLIGHT TEXT OR PASTE IT.');
-  return r;
-}
-
-function getPastedText() {
-  const text = $('paste').value;
-  if (!text.trim()) throw new Error('PASTE SOME TEXT FIRST.');
-  return { text, source: 'PASTED TEXT' };
-}
-
 /* ---------- Run ---------- */
-async function run(getText) {
-  try {
-    const { text, source } = await getText();
+async function startScan(kind) {
+  if (tab?.id == null) { setLine('NO TAB FOUND. CLOSE AND OPEN THE POPUP AGAIN.', 'err'); return; }
+  let request;
+  if (kind === 'tab') {
+    request = { type: 'scan-tab', tabId: tab.id };
+  } else {
+    const text = $('paste').value;
+    if (!text.trim()) { setLine('PASTE SOME TEXT FIRST.', 'err'); return; }
+    request = { type: 'scan-text', tabId: tab.id, url: tab.url || '', text };
     lastText = text;
-    scanning = true;
-    setButtons(false);
-    clearResult();
-    $('tokens').textContent = 'SCANNING ...';
-    $('source').textContent = source;
-    setLine('ANALYZING ...');
-    setWorking(true); // switches to a progress fill once the model starts reading
-    await startEngine();
-    const r = await callEngine({ type: 'scan', text, source, tabId: tab?.id ?? null, url: tab?.url ?? '' });
-    showResult(r);
+  }
+  showScanning(false);
+  started = false;
+  setLine('STARTING SCAN ...');
+  try {
+    // Answers as soon as the text is with the engine. From then on, closing this popup
+    // doesn't stop the scan.
+    const r = await ask(request);
+    if (r.url) tab.url = r.url; // the address the page reported, in case it changed since this popup opened
+    if (r.text) lastText = r.text;
+    $('source').textContent = r.source;
+    if (scanning && !started && $('line').textContent === 'STARTING SCAN ...') {
+      setLine(r.ahead > 0 ? WAITING : engineLoaded ? 'ANALYZING ...' : 'LOADING MODEL ...');
+    }
   } catch (e) {
-    clearResult();
-    setLine(String(e?.message || e).toUpperCase(), 'err');
-    console.error(e);
-  } finally {
-    scanning = false;
-    setButtons(true);
+    scanEnded();
+    showError(e?.message || e);
   }
 }
 
@@ -202,7 +195,7 @@ async function run(getText) {
 async function compareOnPangram() {
   try {
     let text = lastText || $('paste').value;
-    if (!text.trim()) text = (await getTabText()).text;
+    if (!text.trim()) text = (await ask({ type: 'read-tab', tabId: tab?.id })).text;
     await navigator.clipboard.writeText(text.trim());
     await chrome.tabs.create({ url: PANGRAM_URL });
   } catch (e) {
@@ -212,33 +205,47 @@ async function compareOnPangram() {
 
 /* ---------- Start ---------- */
 async function init() {
-  // 1. Show this tab's saved result, if it is still on the same page.
+  // 1. Show this tab's last result or error, if the tab is still on the same page.
   tab = (await chrome.tabs.query({ active: true, currentWindow: true }))[0] ?? null;
   if (tab?.id != null) {
     const key = tabKey(tab.id);
     const saved = (await chrome.storage.session.get(key))[key];
-    if (saved && samePage(saved.url, tab.url)) showResult(saved.result, `SAVED ${clock(saved.savedAt)}`);
-    else if (saved) notice = 'THIS TAB HAS CHANGED PAGE SINCE ITS LAST SCAN.';
+    if (saved && samePage(saved.url, tab.url)) {
+      if (saved.result) showResult(saved.result, `SAVED ${clock(saved.savedAt)}`);
+      else if (saved.error) {
+        showError(`LAST SCAN FAILED: ${saved.error}`, `FAILED ${clock(saved.savedAt)}`);
+        $('source').textContent = saved.source || '--';
+      }
+    } else if (saved) {
+      notice = 'THIS TAB HAS CHANGED PAGE SINCE ITS LAST SCAN.';
+    }
   }
-  if (!hasResult) setLine(notice || 'STARTING ...');
+  if (!hasOutcome) setLine(notice || 'STARTING ...');
 
   // 2. Start the engine now, so the model is warm by the time you click.
+  //    This also shows whether a scan of this tab is still running, and puts the tab's
+  //    score back on the icon if a page reload cleared it. The scan buttons wait for this.
+  setScanButtons(false);
   try {
-    const s = await startEngine();
+    const s = await ask({ type: 'engine', tabId: tab?.id });
     showEngine(s);
-    if (s.busy && tab && s.busyTabId === tab.id) { setLine('ANALYZING ...'); setWorking(true); }
-    else if (!hasResult && !scanning) {
+    const job = tab?.id != null ? s.jobs?.find((j) => j.tabId === tab.id) : null;
+    if (job && samePage(job.url, tab.url)) {
+      showScanning(!job.running);
+    } else if (!hasOutcome) {
+      if (job) notice = 'THIS TAB HAS CHANGED PAGE SINCE ITS LAST SCAN.'; // that scan is for the old page
       setLine(notice || (s.loaded ? 'READY. SCAN THIS TAB OR PASTE TEXT.' : 'LOADING MODEL ...'));
       setWorking(!s.loaded);
     }
   } catch (e) {
     $('engine').textContent = 'ERROR';
-    if (!hasResult) setLine(String(e?.message || e).toUpperCase(), 'err');
+    if (!hasOutcome) setLine(String(e?.message || e).toUpperCase(), 'err');
   }
+  setScanButtons(!scanning);
 }
 
 $('bars').innerHTML = Array.from({ length: N_BARS }, (_, i) => `<i style="--i:${i}"></i>`).join('');
-$('scanTab').addEventListener('click', () => run(getTabText));
-$('scanPaste').addEventListener('click', () => run(async () => getPastedText()));
+$('scanTab').addEventListener('click', () => startScan('tab'));
+$('scanPaste').addEventListener('click', () => startScan('paste'));
 $('compare').addEventListener('click', compareOnPangram);
 init();
