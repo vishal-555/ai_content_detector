@@ -1,122 +1,147 @@
-import { env, AutoTokenizer, AutoModelForCausalLM, Tensor } from './lib/transformers.min.js';
-import { scoreText } from './scorer.js';
+// Popup: collects the text and shows the result. The model runs in a hidden
+// offscreen page (offscreen.js), so it stays loaded after this popup closes.
+// Each tab's last result is kept (chrome.storage.session) until the tab closes.
+import { labelFor, verdictFor } from './detector.js';
 
-// Use the ONNX runtime files bundled with the extension (MV3 forbids remote code).
-// Only the model weights are downloaded from Hugging Face, once, then cached.
-env.allowLocalModels = false;
-env.backends.onnx.wasm.wasmPaths = chrome.runtime.getURL('lib/');
-env.backends.onnx.wasm.numThreads = 1;
-
-const MODEL_ID = 'Xenova/gpt2';
 const PANGRAM_URL = 'https://www.pangram.com/';
-const N_BARS = 40;
-const N_TICKS = 18;
+const N_BARS = 48;
 const LABELS = { ai: 'AI', unsure: 'UNSURE', human: 'HUMAN' };
+const DEVICES = { webgpu: 'GPU', wasm: 'CPU' };
 const $ = (id) => document.getElementById(id);
-let loaded = null;
+const pct = (x) => `${Math.round(x * 100)}%`;
+const tabKey = (id) => `tab:${id}`;
+const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+// "Same page" ignores the #fragment, so jumping around within a page keeps the result.
+function samePage(a, b) {
+  const strip = (u) => { try { const x = new URL(u); x.hash = ''; return x.href; } catch { return u || ''; } };
+  return strip(a) === strip(b);
+}
+
+let tab = null;        // the tab this popup was opened on
 let lastText = '';
+let scanning = false;  // this popup started the scan that is running
+let hasResult = false;
+let notice = '';       // shown on the verdict line when there is no result
 
 /* ---------- Visuals ---------- */
-function buildGauge() {
-  const svg = $('gauge');
-  const ns = 'http://www.w3.org/2000/svg';
-  const g = document.createElementNS(ns, 'g');
-  g.setAttribute('class', 'ticks');
-  // 18 ticks sweeping 270 degrees, each a bit longer than the last
-  for (let i = 0; i < N_TICKS; i++) {
-    const a = (-225 + (270 * i) / (N_TICKS - 1)) * Math.PI / 180;
-    const len = 12 + (i / (N_TICKS - 1)) * 16;
-    const r1 = 76 - len, r2 = 76;
-    const l = document.createElementNS(ns, 'line');
-    l.setAttribute('x1', 80 + r1 * Math.cos(a)); l.setAttribute('y1', 80 + r1 * Math.sin(a));
-    l.setAttribute('x2', 80 + r2 * Math.cos(a)); l.setAttribute('y2', 80 + r2 * Math.sin(a));
-    g.appendChild(l);
-  }
-  svg.appendChild(g);
-  const c = document.createElementNS(ns, 'circle');
-  c.setAttribute('cx', 80); c.setAttribute('cy', 80); c.setAttribute('r', 12);
-  svg.appendChild(c);
+function setLine(text, kind = '') {
+  $('line').textContent = text;
+  $('line').className = `bottom line ${kind}`.trim();
 }
-function setGauge(frac) {
-  const lit = Math.round(frac * N_TICKS);
-  $('gauge').querySelectorAll('line').forEach((l, i) => l.classList.toggle('on', i < lit));
-}
-function buildBars() {
-  $('bars').innerHTML = '<i></i>'.repeat(N_BARS);
-}
-// Progress mode: plain fill from the left.
-function setBars(frac) {
+function setTone(label) { $('grid').className = label ? `grid ${label}` : 'grid'; }
+function setButtons(enabled) { for (const b of document.querySelectorAll('button')) b.disabled = !enabled; }
+
+// While scanning, the bar is a plain progress fill.
+function setProgress(frac) {
+  setWorking(false);
   const lit = Math.round(frac * N_BARS);
   $('bars').querySelectorAll('i').forEach((b, i) => { b.className = i < lit ? 'on' : ''; b.title = ''; });
 }
-// Result mode: each bar is a slice of the text, colored by the section it falls in.
-function setMap(res) {
-  $('bars').querySelectorAll('i').forEach((b, i) => {
-    const pos = ((i + 0.5) / N_BARS) * res.tokensAnalyzed;
-    const idx = Math.max(0, res.sections.findIndex((s) => pos >= s.start && pos < s.end));
-    const s = res.sections[idx] || res.sections[res.sections.length - 1];
-    b.className = s.label === 'human' ? '' : s.label;
-    b.title = `SECTION ${idx + 1}: ${LABELS[s.label]} (${s.score})`;
-  });
-}
-function renderSections(sections) {
-  const list = $('sections');
-  list.replaceChildren();
-  sections.forEach((s, i) => {
-    // textContent only: page text must never be parsed as HTML in the extension.
-    const li = document.createElement('li');
-    li.className = s.label;
-    li.title = s.text.length > 600 ? s.text.slice(0, 600) + '...' : s.text;
-    const cells = [String(i + 1).padStart(2, '0'), LABELS[s.label], String(s.score), s.text.replace(/\s+/g, ' ')];
-    ['num', 'tag', 'score', 'snip'].forEach((cls, j) => {
-      const span = document.createElement('span');
-      span.className = cls;
-      span.textContent = cells[j];
-      li.appendChild(span);
-    });
-    list.appendChild(li);
-  });
-  $('secCount').textContent = `(${sections.length})`;
-}
-function clearSections(msg) {
-  const li = document.createElement('li');
-  li.className = 'empty';
-  li.textContent = msg;
-  $('sections').replaceChildren(li);
-  $('secCount').textContent = '';
-}
-function setBusy(label, busy) {
-  $('state').textContent = label;
-  $('gauge').classList.toggle('spin', busy);
-  if (busy) setGauge(0.35);
-  for (const b of document.querySelectorAll('button')) b.disabled = busy;
-}
-function setStatus(msg, isErr = false) {
-  $('status').textContent = msg;
-  $('status').className = 'status' + (isErr ? ' err' : '');
+// While the model loads there is no exact progress, so a light sweeps across instead.
+function setWorking(on) {
+  if (on) $('bars').querySelectorAll('i').forEach((b) => { b.className = ''; b.title = ''; });
+  $('bars').classList.toggle('working', on);
 }
 
-/* ---------- Model ---------- */
-async function loadModel() {
-  if (loaded) return loaded;
-  setBusy('LOADING MODEL ...', true);
-  setStatus('FIRST RUN DOWNLOADS ~130 MB ONCE, THEN IT IS CACHED. KEEP THIS POPUP OPEN.');
-  const files = {};
-  const progress_callback = (p) => {
-    if (p.status === 'progress' && p.total) {
-      files[p.file] = [p.loaded, p.total];
-      const [l, t] = Object.values(files).reduce((a, [x, y]) => [a[0] + x, a[1] + y], [0, 0]);
-      setBars(l / t);
-      setStatus(`DOWNLOADING MODEL ${(l / 1e6).toFixed(0)} OF ${(t / 1e6).toFixed(0)} MB. KEEP THIS POPUP OPEN.`);
-    }
-  };
-  const tokenizer = await AutoTokenizer.from_pretrained(MODEL_ID, { progress_callback });
-  const model = await AutoModelForCausalLM.from_pretrained(MODEL_ID, {
-    dtype: 'q8', model_file_name: 'decoder_model_merged', device: 'wasm', progress_callback,
+// When done, each bar is a slice of the text, colored by the section it falls in.
+function setMap(r) {
+  setWorking(false);
+  $('bars').querySelectorAll('i').forEach((b, i) => {
+    const pos = ((i + 0.5) / N_BARS) * r.tokens;
+    let idx = r.sections.findIndex((s) => pos >= s.start && pos < s.end);
+    if (idx < 0) idx = r.sections.length - 1;
+    const s = r.sections[idx];
+    b.className = s.label;
+    // title is plain text (never parsed as HTML), so page text can't inject anything
+    b.title = `SECTION ${idx + 1} OF ${r.sections.length}: ${LABELS[s.label]} (${pct(s.p)} AI)\n${s.text.slice(0, 160)}${s.text.length > 160 ? '...' : ''}`;
   });
-  loaded = { tokenizer, model, Tensor };
-  return loaded;
 }
+
+function showVerdict(p) {
+  setTone(labelFor(p));
+  $('prob').textContent = pct(p);
+  setLine(`VERDICT ${verdictFor(p).toUpperCase()}`, 'verdict');
+}
+
+function showResult(r, note = '') {
+  hasResult = true;
+  showVerdict(r.pAI);
+  setMap(r);
+  $('share').textContent = pct(r.aiShare);
+  $('share').classList.toggle('hot', r.aiShare > 0);
+  const parts = [`${r.tokens.toLocaleString()} TOKENS`, `${r.sections.length} SECTION${r.sections.length === 1 ? '' : 'S'}`];
+  if (r.truncated) parts.push('FIRST PART ONLY');
+  if (note) parts.push(note);
+  $('tokens').textContent = parts.join(' / ');
+  $('source').textContent = r.source || '--';
+}
+
+function clearResult() {
+  hasResult = false;
+  setTone(null);
+  setProgress(0);
+  $('prob').textContent = '--';
+  $('share').textContent = '--';
+  $('share').classList.remove('hot');
+}
+
+function showEngine(s) {
+  if (!s.loaded) { $('engine').textContent = 'LOADING'; return; }
+  const name = DEVICES[s.device] || String(s.device).toUpperCase();
+  $('engine').textContent = s.device === 'wasm' ? `${name} (${s.threads} THREAD${s.threads === 1 ? '' : 'S'})` : name;
+  $('engine').title = `Model loaded in ${s.loadSec} s. It stays in memory for ${s.idleMinutes} min after the last scan.`;
+}
+
+/* ---------- Engine (offscreen page) ---------- */
+async function callEngine(msg) {
+  let r;
+  try { r = await chrome.runtime.sendMessage({ target: 'offscreen', ...msg }); } catch { throw new Error('NO_ENGINE'); }
+  if (!r) throw new Error('NO_ENGINE');
+  if (!r.ok) throw new Error(r.error);
+  return r.data;
+}
+
+// Opens the offscreen page if needed and starts loading the model.
+async function startEngine() {
+  const open = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+  if (!open.length) {
+    try {
+      await chrome.offscreen.createDocument({
+        url: 'offscreen.html',
+        reasons: ['WORKERS'],
+        justification: 'Runs the bundled AI-detection model so it stays loaded between scans.',
+      });
+    } catch (e) {
+      if (!/single offscreen/i.test(String(e?.message || e))) throw e;
+    }
+  }
+  for (let i = 0; i < 50; i++) {
+    try { return await callEngine({ type: 'preload' }); } catch (e) { if (e.message !== 'NO_ENGINE') throw e; }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('THE DETECTION ENGINE DID NOT START. TRY RELOADING THE EXTENSION.');
+}
+
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg?.target !== 'popup') return;
+  const forThisTab = scanning || (tab && msg.tabId === tab.id);
+  if (msg.type === 'loading') {
+    $('engine').textContent = 'LOADING';
+    if (!hasResult) { setWorking(true); setLine('LOADING MODEL ...'); }
+  } else if (msg.type === 'ready') {
+    showEngine(msg.status);
+    if (!hasResult && !scanning) { setProgress(0); setLine(notice || 'READY. SCAN THIS TAB OR PASTE TEXT.'); }
+  } else if (msg.type === 'scanning' && forThisTab) {
+    setProgress(msg.frac);
+    if (msg.whole !== undefined) showVerdict(msg.whole); // the verdict is ready before the map
+    else setLine(`ANALYZING ... ${pct(msg.frac)}`);
+  } else if (msg.type === 'done' && !scanning && tab && msg.tabId === tab.id) {
+    showResult(msg.result); // a scan for this tab finished after the popup was reopened
+  } else if (msg.type === 'error') {
+    setLine(String(msg.error).toUpperCase(), 'err');
+  }
+});
 
 /* ---------- Text sources ---------- */
 // Runs inside the page only when you click (activeTab permission).
@@ -132,11 +157,11 @@ function grabPageText() {
 }
 
 async function getTabText() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.id || /^(chrome|edge|about|chrome-extension):/.test(tab.url || '')) {
+  const t = tab ?? (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+  if (!t?.id || /^(chrome|edge|about|devtools|chrome-extension):/.test(t.url || '')) {
     throw new Error("CAN'T READ THIS KIND OF PAGE. PASTE THE TEXT INSTEAD.");
   }
-  const results = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: grabPageText });
+  const results = await chrome.scripting.executeScript({ target: { tabId: t.id }, func: grabPageText });
   const r = results?.[0]?.result;
   if (!r || !r.text.trim()) throw new Error('NO READABLE TEXT FOUND. HIGHLIGHT TEXT OR PASTE IT.');
   return r;
@@ -149,42 +174,27 @@ function getPastedText() {
 }
 
 /* ---------- Run ---------- */
-function showResult(res, source) {
-  const pct = Math.round(res.aiShare * 100);
-  setGauge(res.aiShare);
-  setMap(res);
-  renderSections(res.sections);
-  $('share').textContent = `${pct}%`;
-  $('verdict').textContent = 'VERDICT ' + res.verdict.toUpperCase();
-  $('ppl').textContent = res.perplexity;
-  $('overall').textContent = `${res.score}/100`;
-  $('ratio').textContent = res.ratio;
-  $('burst').textContent = res.burstiness;
-  $('tokens').textContent = `${res.tokensAnalyzed.toLocaleString()} TOKENS / ${res.sections.length} SECTIONS${res.truncated ? ' (FIRST PART ONLY)' : ''}`;
-  $('source').textContent = source;
-}
-
 async function run(getText) {
   try {
     const { text, source } = await getText();
     lastText = text;
-    clearSections('SCANNING ...');
-    const m = await loadModel();
-    setBusy('ANALYZING ...', true);
-    setStatus('SCORING TEXT LOCALLY ...');
-    setBars(0);
-    const res = await scoreText(text, m, setBars);
-    showResult(res, source);
-    setBusy('COMPLETE', false);
-    const unsure = Math.round(res.unsureShare * 100);
-    setStatus(`${unsure ? `${unsure}% OF TEXT IS UNSURE. ` : ''}FREE LOCAL ESTIMATE. A HINT, NOT PROOF. USE COMPARE ON PANGRAM FOR A SECOND OPINION.`);
+    scanning = true;
+    setButtons(false);
+    clearResult();
+    $('tokens').textContent = 'SCANNING ...';
+    $('source').textContent = source;
+    setLine('ANALYZING ...');
+    setWorking(true); // switches to a progress fill once the model starts reading
+    await startEngine();
+    const r = await callEngine({ type: 'scan', text, source, tabId: tab?.id ?? null, url: tab?.url ?? '' });
+    showResult(r);
   } catch (e) {
-    setBusy('ERROR', false);
-    setGauge(0);
-    setBars(0);
-    clearSections('NO RESULT');
-    setStatus(e.message || String(e), true);
+    clearResult();
+    setLine(String(e?.message || e).toUpperCase(), 'err');
     console.error(e);
+  } finally {
+    scanning = false;
+    setButtons(true);
   }
 }
 
@@ -196,12 +206,39 @@ async function compareOnPangram() {
     await navigator.clipboard.writeText(text.trim());
     await chrome.tabs.create({ url: PANGRAM_URL });
   } catch (e) {
-    setStatus(e.message || String(e), true);
+    setLine(String(e?.message || e).toUpperCase(), 'err');
   }
 }
 
-buildGauge();
-buildBars();
+/* ---------- Start ---------- */
+async function init() {
+  // 1. Show this tab's saved result, if it is still on the same page.
+  tab = (await chrome.tabs.query({ active: true, currentWindow: true }))[0] ?? null;
+  if (tab?.id != null) {
+    const key = tabKey(tab.id);
+    const saved = (await chrome.storage.session.get(key))[key];
+    if (saved && samePage(saved.url, tab.url)) showResult(saved.result, `SAVED ${clock(saved.savedAt)}`);
+    else if (saved) notice = 'THIS TAB HAS CHANGED PAGE SINCE ITS LAST SCAN.';
+  }
+  if (!hasResult) setLine(notice || 'STARTING ...');
+
+  // 2. Start the engine now, so the model is warm by the time you click.
+  try {
+    const s = await startEngine();
+    showEngine(s);
+    if (s.busy && tab && s.busyTabId === tab.id) { setLine('ANALYZING ...'); setWorking(true); }
+    else if (!hasResult && !scanning) {
+      setLine(notice || (s.loaded ? 'READY. SCAN THIS TAB OR PASTE TEXT.' : 'LOADING MODEL ...'));
+      setWorking(!s.loaded);
+    }
+  } catch (e) {
+    $('engine').textContent = 'ERROR';
+    if (!hasResult) setLine(String(e?.message || e).toUpperCase(), 'err');
+  }
+}
+
+$('bars').innerHTML = Array.from({ length: N_BARS }, (_, i) => `<i style="--i:${i}"></i>`).join('');
 $('scanTab').addEventListener('click', () => run(getTabText));
 $('scanPaste').addEventListener('click', () => run(async () => getPastedText()));
 $('compare').addEventListener('click', compareOnPangram);
+init();

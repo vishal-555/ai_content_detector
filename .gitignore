@@ -3,6 +3,13 @@
 *.onnx
 *.onnx_data
 
+# Test tools (dev/): installed packages, screenshots, and the human-written test texts,
+# which belong to their authors (dev/fetch-corpus.mjs downloads them).
+dev/node_modules/
+dev/screenshots/
+dev/corpus/human_*.txt
+dev/corpus/mixed_*.txt
+
 # Windows / macOS clutter
 Thumbs.db
 Desktop.ini

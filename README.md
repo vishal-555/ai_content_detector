@@ -1,44 +1,106 @@
 # Free AI Text Detector (Chrome extension)
 
-Runs only when you click it. Everything runs locally in your browser - no API key, no account, and no text sent anywhere.
+Click the icon on any tab to check its text for AI-generated writing. A trained detector model runs inside Chrome, on the graphics chip when it can and on the processor otherwise. No API key, no account, and scans work offline: the text never leaves your workstation.
 
-## Install
-1. Open `chrome://extensions`
-2. Turn on **Developer mode** (top right)
-3. Click **Load unpacked** and pick this folder
-4. Pin the extension (puzzle icon -> pin)
+This is version 2, built on the desklib AI text detector. Version 1 (a GPT-2 based scorer) is kept under the git tag `v1.0-gpt2`.
 
-After changing any file here, click the reload icon on the extension's card in `chrome://extensions`.
+## Setup
+
+The model file (477 MB) is too big for GitHub, so it isn't in this repo. Download it once after cloning.
+
+1. Download the model into `models/desklib-v1.01-int8/onnx/`. The link is pinned to the exact upload that was tested.
+   ```
+   curl -L --create-dirs -o models/desklib-v1.01-int8/onnx/model_quantized.onnx https://huggingface.co/ns1703/desklib-ai-text-detector-onnx/resolve/c70d913faedf75bd47f0dca342f43f1165ee9595/onnx/model_quantized.onnx
+   ```
+   In Windows PowerShell, type `curl.exe` instead of `curl`.
+2. Check the file. Its SHA-256 must be `43f000b3d291d9124c59e92533cc76d55bbebc40ea4019ebc6ca8f0795acf238`.
+   1. Windows PowerShell: `Get-FileHash models\desklib-v1.01-int8\onnx\model_quantized.onnx`
+   2. macOS: `shasum -a 256 models/desklib-v1.01-int8/onnx/model_quantized.onnx`
+   3. Linux: `sha256sum models/desklib-v1.01-int8/onnx/model_quantized.onnx`
+3. Open `chrome://extensions` and turn on **Developer mode** (top right).
+4. Click **Load unpacked** and pick this folder.
+5. Pin the extension (puzzle icon, then the pin).
+
+After changing or updating any file here, click the reload icon on the extension's card in `chrome://extensions`. Upgrading from version 1 needs this too, since version 2 changed the extension's permissions.
 
 ## Use
-- Open a tab and click the icon -> **Scan this tab**. It reads the page's main article, or only the text you highlighted.
-- For Google Docs, PDFs or anything it can't read, paste the text into the box -> **Scan pasted text**.
-- **Compare on Pangram** copies the text to your clipboard and opens pangram.com. Paste it into their free daily scan to get a second opinion.
-- The first run downloads the GPT-2 model (about 130 MB) from Hugging Face. Keep the popup open while it downloads. After that it's cached and each scan takes a few seconds.
+
+1. Open a tab, click the icon, then **Scan this tab**. It reads the page's main article, or only the text you highlighted.
+2. For Google Docs, PDFs or anything it can't read, paste the text into the box and click **Scan pasted text**.
+3. **Compare on Pangram** copies the text to your clipboard and opens pangram.com, so you can paste it into their free checker for a second opinion.
+
+Speed, measured in testing on a laptop with Intel Iris Xe graphics:
+
+1. The model starts loading as soon as you open the popup and stays loaded for 15 minutes after your last scan. Loading takes about 10 to 15 seconds.
+2. Once it's loaded, a 300-word post takes about 3 seconds on the graphics chip (about 8 on the processor). A 600-word article takes about 15 seconds on the graphics chip, because the section map reads the text a second time in pieces. The verdict shows up before the map.
 
 ## Reading the result
-- **AI share of text** works like Pangram's result. The text is split into sections of about 150 tokens (roughly 110 words), cut at sentence and paragraph breaks. Each section is scored, and the headline number is the share of the text in sections that look AI-written.
-- The bar is a map of the text from start to end: bright = AI, grey = unsure, dark = human. Hover a bar to see its section.
-- **Sections** lists each section with its score (0-100). Hover a row to read the section.
-- The verdict comes from the AI share: 0% = human written, under 34% = mostly human, under 67% = mixed, under 100% = mostly AI, 100% = AI generated.
-- Up to about 2,000 tokens (roughly 1,500 words) are analyzed per scan.
+
+| Panel | What it shows |
+|---|---|
+| **Whole-text score** (top right) | The main verdict: the model's probability that the text is AI-written, from reading the whole text at once. 90% or more is "Likely AI-generated", 50% to 89% is "Uncertain", under 50% is "Likely human-written". |
+| **AI share of text (rough)** (top left) | A map of the text from start to end. The text is cut into sections of about 300 tokens (about 250 words) and each section is scored on its own: red = AI, amber = unsure, green = human. The big number is the share of the text in red sections. Hover a bar to read its section. The line underneath shows the verdict, or what the extension is doing. |
+| **Text details** (bottom left) | Length in tokens, number of sections, where the text came from, and whether the model runs on the graphics chip (GPU) or the processor (CPU). |
+| **Actions** (bottom right) | The scan buttons and Compare on Pangram. |
+
+1. The whole-text score is the result to go by. The section map is rougher, because a section gives the model less text to judge.
+2. A text that is part human and part AI usually gets a high whole-text score. The map is where you can see which part looks AI-written.
+3. Texts up to about 760 tokens (about 630 words) are read in one pass. Longer texts are read in parts of about 500 tokens, and the whole-text score is their average, weighted by length.
+4. Up to 2,048 tokens (about 1,700 words) are analyzed per scan. For longer texts, "FIRST PART ONLY" appears next to the token count.
+5. Under about 40 tokens (about 30 words) it asks for more text. Under about 150 words, results are much less reliable.
+
+## Saved results
+
+Each tab remembers its last result until you close the tab, so reopening the popup shows it again, marked "SAVED" with the time.
+
+1. A result belongs to the page it came from. If the tab has moved to a different page since, the popup shows a note instead of the old result. Changes after `#` in the address (jumping around within a page) count as the same page.
+2. A pasted-text scan is saved to the tab you were on when you ran it.
+3. Results are kept in memory only (Chrome's session storage). They're gone when you close the tab, reload the extension or restart Chrome.
+
+## Accuracy
+
+Tested Dec 2026 on 11 texts. That's a sanity check, not a measured accuracy rate.
+
+1. All 5 AI-written test texts scored 100% (Likely AI-generated), including one written to imitate a casual personal essay.
+2. Human-written: a recent Substack post scored 2% (Pangram also rated it 100% human) and Paul Graham's essay "Early Work" scored 16%. Two other Paul Graham essays scored 84% and 85%: "Uncertain", just under the 90% line for AI. Polished essay writing was the hardest case in these tests.
+3. Mixed texts (half Paul Graham, half AI) scored 100% as a whole. The section map found the AI half in one of the two tests. In the other, it also marked the human half as AI.
+
+## Limitations
+
+1. Treat the score as a hint, never as proof. Don't use it on its own to accuse anyone of using AI.
+2. It has only been tested on English text.
+3. Like other AI detectors, it can be fooled by AI text that has been paraphrased or "humanized", and it can wrongly flag formal or non-native English writing.
+
+## Privacy
+
+1. The extension reads a tab only when you click **Scan this tab** (Chrome's `activeTab` permission). It can't see your pages otherwise.
+2. Scanning needs no internet connection: the model and all code are in this folder, and downloading models is switched off in the code. This was tested with every website blocked.
+3. The only button that goes online is **Compare on Pangram**, which opens pangram.com. It copies the text to your clipboard, and you decide whether to paste it there.
 
 ## How it works
-It scores the text with a small language model (GPT-2) and combines three signals:
-1. **Perplexity** - how predictable the text is. AI text is usually very predictable.
-2. **Surprise ratio** - perplexity compared with the model's expected surprise. This is a one-model version of the "Binoculars" method.
-3. **Burstiness** - how much predictability varies across the text. Human writing varies more.
 
-Before scoring, typography is normalized (line endings, non-breaking spaces, curly quotes), since it says nothing about who wrote the text.
+1. The detector is `desklib/ai-text-detector-v1.01` (MIT license), a DeBERTa-v3-large model fine-tuned to tell human from AI writing. The extension uses an 8-bit copy of it, bundled in `models/`, so nothing is downloaded while you use it and the model can't change underneath you. The 8-bit copy agreed with the full-precision model to within 0.002 on average in testing.
+2. It runs with transformers.js and ONNX Runtime Web: on the graphics chip through WebGPU when Chrome offers it, otherwise on the processor with multi-threaded WebAssembly.
+3. The model lives in a hidden offscreen page, in a background thread, so it stays loaded between popups and the popup doesn't freeze while it loads. After 15 minutes without a scan, the hidden page closes and frees the memory.
+4. Before scoring, invisible characters and line endings are normalized, since they say nothing about who wrote the text.
 
-## Limitations (read this)
-- It's much less accurate than Pangram. In testing (Dec 2026) it called a casual human Substack post human, matching Pangram, but it flagged two of three Paul Graham essays as mostly or fully AI. Clear, plain human writing looks "predictable" to GPT-2, and no setting of the thresholds fixed that.
-- Under ~150 words, results are unreliable. Single sections are noisier than the whole text.
-- Formal, technical or non-native-English human writing can get false "AI" results. AI text that's been paraphrased or "humanized" can get past it.
-- Treat the score as a hint, never as proof.
+More detail, with the reasons behind each decision, is in `handoff.md`.
 
-## Tuning
-Thresholds live in `scorer.js`: `AI_THRESHOLD` / `UNSURE_THRESHOLD` for sections, and the centers (`35` and `0.83`) in `signals()`. To calibrate, scan about 10 texts you know are human and 10 you know are AI, then move the values to sit between the two groups.
+## Testing
 
-## Possible upgrade: a trained detector
-`desklib/ai-text-detector-v1.01` (MIT license) is a trained detector that ran in this browser in testing. Use the community int8 ONNX conversion `ns1703/desklib-ai-text-detector-onnx` (477 MB) pinned to commit `c70d913faedf75bd47f0dca342f43f1165ee9595`, with transformers.js v4. It needs a `config.json` (that repo has none) and the `unlimitedStorage` permission for caching.
+The `dev/` folder has the test tools. They were run with Node.js 24, and the Chrome test needs Chrome installed.
+
+1. `cd dev`, then `npm install`.
+2. `npm run corpus` downloads the human-written test texts. They belong to their authors, so they aren't in the repo.
+3. `npm run test:detector` scores every test text with Node, using the extension's own code and model.
+4. `npm run test:extension` runs the real extension in Chrome: scans, saved results, tab changes and the model staying loaded. `npm run test:extension:cpu` tests the processor fallback, and `npm run test:extension:offline` runs with every website blocked. If Chrome isn't in the default Windows location, set `CHROME_PATH`.
+
+## Versions
+
+1. `v2.0-desklib`: this version.
+2. `v1.0-gpt2`: the earlier GPT-2 based scorer. Instead of a bundled model, it downloads GPT-2 (about 130 MB) from Hugging Face on first use. Run `git checkout v1.0-gpt2` to try it.
+
+## Credits
+
+1. Model: [desklib/ai-text-detector-v1.01](https://huggingface.co/desklib/ai-text-detector-v1.01) (MIT), 8-bit conversion [ns1703/desklib-ai-text-detector-onnx](https://huggingface.co/ns1703/desklib-ai-text-detector-onnx). Sources and checksums: `models/desklib-v1.01-int8/NOTICE.md`.
+2. [transformers.js](https://github.com/huggingface/transformers.js) 4.3.2 (Apache-2.0) and ONNX Runtime Web (MIT). See `lib/NOTICE.md`.

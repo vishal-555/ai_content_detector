@@ -1,0 +1,17 @@
+{
+  "name": "ai-text-detection-dev",
+  "private": true,
+  "type": "module",
+  "description": "Test tools for the extension. Not part of the extension itself.",
+  "scripts": {
+    "corpus": "node fetch-corpus.mjs",
+    "test:detector": "node test-detector.mjs",
+    "test:extension": "node test-extension.mjs gpu",
+    "test:extension:cpu": "node test-extension.mjs cpu",
+    "test:extension:offline": "node test-extension.mjs gpu offline"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "4.3.2",
+    "puppeteer-core": "24.43.1"
+  }
+}
