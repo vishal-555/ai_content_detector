@@ -1,7 +1,8 @@
 // End-to-end test of the real extension in Chrome: loads it, serves test articles from a
 // local server (127.0.0.1 only), clicks the toolbar icon, scans, and checks the per-tab
-// memory, the toolbar icon symbols, scans that go on after the popup closes, and that the
-// model stays loaded. Uses a fresh temporary Chrome profile.
+// memory, the toolbar icon symbols, scans that go on after the popup closes, that the
+// model stays loaded, text boxes, the READ line and the short-text warning.
+// Uses a fresh temporary Chrome profile.
 //
 // Usage: node test-extension.mjs gpu           (graphics chip, if available)
 //        node test-extension.mjs cpu           (graphics chip disabled: tests the CPU fallback)
@@ -12,6 +13,7 @@ import puppeteer from 'puppeteer-core';
 import http from 'node:http';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { countWords } from '../shared.js';
 
 const mode = process.argv[2] === 'cpu' ? 'cpu' : 'gpu';
 const offline = process.argv.includes('offline');
@@ -31,13 +33,23 @@ function expect(ok, what) {
 
 // A tiny site with a few articles.
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-const article = (title, text) => `<!doctype html><meta charset="utf-8"><title>${title}</title><body><nav>Home About</nav><article>${text.split(/\n\n+/).map((p) => `<p>${esc(p)}</p>`).join('')}</article></body>`;
+const page = (title, body) => `<!doctype html><meta charset="utf-8"><title>${title}</title><body>${body}</body>`;
+const article = (title, text) => page(title, `<nav>Home About</nav><article>${text.split(/\n\n+/).map((p) => `<p>${esc(p)}</p>`).join('')}</article>`);
+const paras = (text) => text.split(/\r?\n(?:[ \t]*\r?\n)+/).map((p) => p.trim()).filter(Boolean);
+const startOf = (f) => read(f).replace(/\s+/g, ' ').trim().slice(0, 40); // how the READ line starts
+const MEDIUM = read('ai_essay.txt').split(/\s+/).filter(Boolean).slice(0, 100).join(' ');
 const site = {
   '/ai.html': article('AI post', read('ai_blog.txt')),
   '/ai2.html': article('AI report', read('ai_report.txt')),
   '/human.html': article('Human post', read('human_substack.txt')),
   '/essay.html': article('Essay', read('human_pg_early.txt')),
   '/short.html': article('Short note', 'Back soon. The shop is closed for the holiday.'),
+  // v2.2: a text checker with a plain text box, a chat-style editor box, an editor where
+  // each paragraph is its own box (like Notion), and a 100-word text.
+  '/box.html': page('Text checker', '<h1>Text checker</h1><p>Paste your text below, then press Check.</p><textarea id="box" rows="10" cols="80"></textarea><button>Check</button>'),
+  '/editor.html': page('Compose', '<h1>Compose</h1><div id="ed" contenteditable="true" style="min-height:4em;border:1px solid"></div><button>Send</button>'),
+  '/blocks.html': page('Notes', `<nav>Home Notes</nav><main>${paras(read('human_substack.txt')).map((p) => `<div contenteditable="true">${esc(p)}</div>`).join('')}</main>`),
+  '/medium.html': article('Medium note', MEDIUM),
 };
 const server = http.createServer((req, res) => {
   const body = site[new URL(req.url, 'http://x').pathname];
@@ -80,7 +92,11 @@ const snap = (p) => p.evaluate(() => {
     const c = b.className || '-';
     if (runs.length && runs[runs.length - 1][0] === c) runs[runs.length - 1][1]++; else runs.push([c, 1]);
   }
-  return { line: t('line'), prob: t('prob'), tokens: t('tokens'), source: t('source'), engine: t('engine'), mapnote: t('mapnote'), map: runs.map(([c, n]) => `${c}x${n}`).join(' ') };
+  const shown = (i) => (document.getElementById(i).hidden ? '' : t(i));
+  return {
+    line: t('line'), prob: t('prob'), tokens: t('tokens'), source: t('source'), engine: t('engine'),
+    mapnote: t('mapnote'), map: runs.map(([c, n]) => `${c}x${n}`).join(' '), caution: shown('caution'), read: shown('read'),
+  };
 });
 const engineStatus = (p) => p.evaluate(async () => (await chrome.runtime.sendMessage({ target: 'offscreen', type: 'status' }))?.data);
 const tabIdOf = (p) => p.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0].id);
@@ -123,6 +139,8 @@ let sec = await scanTab(p);
 let s = await snap(p);
 log(`2. first scan (includes model load): ${sec}s ->`, JSON.stringify(s));
 expect(isDone(s), 'the scan finished');
+expect(s.read.startsWith(`READ (${countWords(read('ai_blog.txt'))} WORDS): "${startOf('ai_blog.txt')}`) && s.caution === '',
+  'the popup shows what it read (READ line), and no short-text warning');
 expect(await badgeOf(p, id1) === scoreOf(s), `the icon shows the score: "${await badgeOf(p, id1)}" (tooltip: ${await titleOf(p, id1)})`);
 const st = await engineStatus(p);
 log('   engine:', JSON.stringify(st), '| browser cache entries:', JSON.stringify(await p.evaluate(() => caches.keys())));
@@ -315,6 +333,69 @@ if (mode === 'gpu') {
   const back = await badgeOf(p, id5);
   log(`16. reloaded the essay tab: icon "${cleared}" (seen from another tab); after opening its popup: icon "${back}", popup: ${s.tokens}`);
   expect(/SAVED/.test(s.tokens) && back === scoreOf(s), 'the saved result shows, and opening the popup put the score back on the icon');
+  await p.close();
+
+  // ---- v2.2: text boxes, what was read, and the short-text warning ----
+  const tab11 = await browser.newPage();
+  await tab11.goto(`${base}/box.html`);
+  await tab11.evaluate((t) => { const b = document.getElementById('box'); b.value = t; b.focus(); }, read('ai_blog.txt'));
+  p = await openPopup(tab11);
+  sec = await scanTab(p);
+  s = await snap(p);
+  log(`17. text pasted into a plain text box (cursor in the box, nothing highlighted): ${s.prob} ${s.line} (${s.tokens}, from ${s.source}) in ${sec}s`);
+  log(`    ${s.read.slice(0, 100)}`);
+  expect(isDone(s) && /LIKELY AI/.test(s.line) && s.source === 'TEXT BOX' && s.read.startsWith(`READ (${countWords(read('ai_blog.txt'))} WORDS)`),
+    'the scan read the whole text box');
+  await p.screenshot({ path: fileURLToPath(new URL(`${mode}_textbox.png`, shots)) });
+  await p.close();
+
+  const tab12 = await browser.newPage();
+  await tab12.goto(`${base}/editor.html`);
+  await tab12.evaluate((t) => { const e = document.getElementById('ed'); e.innerText = t; e.focus(); }, read('ai_report.txt'));
+  p = await openPopup(tab12);
+  await scanTab(p);
+  s = await snap(p);
+  log(`18. text in a chat-style editor box, the only one on the page: ${s.prob} ${s.line} (${s.tokens}, from ${s.source}); ${s.read.slice(0, 60)}`);
+  expect(isDone(s) && s.source === 'TEXT BOX' && s.read.startsWith(`READ (${countWords(read('ai_report.txt'))} WORDS)`), 'the scan read only the editor box');
+  await p.close();
+  await tab12.goto(`${base}/blocks.html`);
+  const nBlocks = await tab12.evaluate(() => { const b = document.querySelectorAll('[contenteditable]'); b[0].focus(); return b.length; });
+  p = await openPopup(tab12);
+  await scanTab(p);
+  s = await snap(p);
+  log(`    page where each of its ${nBlocks} paragraphs is an editor box (like Notion), cursor in the first: from ${s.source}, ${s.tokens}; ${s.read.slice(0, 60)}`);
+  expect(nBlocks > 1 && isDone(s) && s.source === 'MAIN CONTENT' && s.read.startsWith(`READ (${countWords(read('human_substack.txt'))} WORDS)`),
+    'the scan read the whole page content, not one paragraph');
+  await p.close();
+
+  p = await openPopup(tab5); // the essay, scanned in step 11
+  s = await snap(p);
+  log(`19. what was read, after reopening the popup. Essay tab: ${s.read.slice(0, 90)}`);
+  expect(/SAVED/.test(s.tokens) && s.read.startsWith(`READ (${countWords(read('human_pg_early.txt'))} WORDS): "${startOf('human_pg_early.txt')}`),
+    'a saved result shows what was read');
+  await p.close();
+  p = await openPopup(tab9); // the short page, which failed in step 14
+  s = await snap(p);
+  log(`    short page: ${s.read}`);
+  expect(/LAST SCAN FAILED/.test(s.line) && s.read === 'READ (9 WORDS): "Back soon. The shop is closed for the holiday."', 'a failed scan also shows what was read');
+  await p.close();
+
+  const tab13 = await browser.newPage();
+  await tab13.goto(`${base}/medium.html`);
+  p = await openPopup(tab13);
+  const id13 = await tabIdOf(p);
+  await scanTab(p);
+  s = await snap(p);
+  const tip = await titleOf(p, id13);
+  log(`20. a ${countWords(MEDIUM)}-word text: ${s.prob} ${s.line} / warning "${s.caution}"; icon tooltip: ${tip}`);
+  expect(isDone(s) && s.caution === 'SHORT TEXT: LESS RELIABLE' && /Short text \(100 words\): less reliable/.test(tip), 'the popup and the icon tooltip say the text is short');
+  await p.screenshot({ path: fileURLToPath(new URL(`${mode}_short.png`, shots)) });
+  await p.close();
+  p = await openPopup(tab5);
+  s = await snap(p);
+  const essayTip = await titleOf(p, id5);
+  log(`    the essay: warning "${s.caution}", icon tooltip: ${essayTip}`);
+  expect(s.caution === '' && !/Short text/.test(essayTip), 'no warning for a long text');
   await p.close();
 }
 await browser.close();

@@ -10,7 +10,10 @@
       <div class="label">AI PROBABILITY <span class="dim">(WHOLE TEXT)</span></div>
       <div class="headline">
         <div id="prob" class="big tone">--</div>
-        <div id="line" class="line">STARTING ...</div>
+        <div class="status">
+          <div id="line" class="line">STARTING ...</div>
+          <div id="caution" class="caution" hidden>SHORT TEXT: LESS RELIABLE</div>
+        </div>
       </div>
       <div id="bars" class="bars" title="Section map: each bar is a slice of the text, from start to end"></div>
       <div class="mapfoot">
@@ -22,6 +25,7 @@
     <section class="cell">
       <div class="label">TEXT DETAILS</div>
       <div id="tokens" class="small">0 TOKENS</div>
+      <div id="read" class="small read" hidden></div>
       <textarea id="paste" placeholder="PASTE TEXT HERE, OR HIGHLIGHT TEXT ON THE PAGE AND SCAN THE TAB"></textarea>
       <div class="split small bottomRow">
         <div><span class="dim">FROM</span><br><span id="source">--</span></div>

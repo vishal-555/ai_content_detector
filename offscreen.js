@@ -7,7 +7,7 @@ const IDLE_MINUTES = 15; // free the memory after this long without use
 
 const worker = new Worker('engine-worker.js', { type: 'module' });
 const state = { loaded: false, loading: false, device: null, threads: null, loadSec: null, isolated: null };
-let current = null;  // the scan in progress: { tabId, url, text, source }
+let current = null;  // the scan in progress: { tabId, url, text, source, words, preview }
 const line = [];     // scans waiting their turn, oldest first
 let idleTimer = null;
 let nextId = 1;
@@ -18,13 +18,14 @@ const tell = (msg) => chrome.runtime.sendMessage({ target: 'popup', ...msg }).ca
 const toBackground = (msg) => chrome.runtime.sendMessage({ target: 'background', ...msg }).catch(() => {});
 
 // Each scan carries its tab and page address, so a popup can tell whether a scan is for
-// the page its tab shows now.
+// the page its tab shows now, and what it read.
 function status() {
   return {
     ...state,
     busy: current !== null,
     waiting: line.length,
-    jobs: [current, ...line].filter(Boolean).map((j) => ({ tabId: j.tabId, url: j.url, running: j === current })),
+    jobs: [current, ...line].filter(Boolean)
+      .map((j) => ({ tabId: j.tabId, url: j.url, running: j === current, words: j.words, preview: j.preview })),
     idleMinutes: IDLE_MINUTES,
   };
 }
@@ -88,14 +89,18 @@ async function runNext() {
   try {
     const r = await call('scan', { text: job.text, tabId: job.tabId });
     // Section text is only used for hover previews, so keep it short for storage.
-    const result = { ...r, source: job.source, sections: r.sections.map((s) => ({ ...s, text: s.text.slice(0, 300) })) };
+    const result = {
+      ...r, source: job.source, words: job.words, preview: job.preview,
+      sections: r.sections.map((s) => ({ ...s, text: s.text.slice(0, 300) })),
+    };
     await toBackground({ type: 'save-result', tabId: job.tabId, url: job.url, result });
     tell({ type: 'done', tabId: job.tabId, url: job.url, result });
   } catch (e) {
     if (!state.loaded) state.loading = false;
     const error = String(e?.message || e);
-    await toBackground({ type: 'scan-failed', tabId: job.tabId, url: job.url, source: job.source, error });
-    tell({ type: 'error', tabId: job.tabId, url: job.url, error });
+    const about = { source: job.source, words: job.words, preview: job.preview };
+    await toBackground({ type: 'scan-failed', tabId: job.tabId, url: job.url, error, ...about });
+    tell({ type: 'error', tabId: job.tabId, url: job.url, error, ...about });
   } finally {
     current = null;
     resetIdle();
@@ -123,6 +128,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         url: msg.url || '',
         text: String(msg.text ?? ''),
         source: msg.source || '',
+        words: Number.isFinite(msg.words) ? msg.words : null,
+        preview: String(msg.preview ?? ''),
       });
     }
     throw new Error(`Unknown request: ${msg.type}`);

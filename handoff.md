@@ -1,6 +1,6 @@
 # Handoff: Free AI Text Detector
 
-Last updated Dec 4, 2026. Version 2.1.0, git tag `v2.1-background`. User-facing docs are in `README.md`; this file is for whoever works on the code next.
+Last updated Dec 4, 2026. Version 2.2.0, git tag `v2.2-textbox`. User-facing docs are in `README.md`; this file is for whoever works on the code next.
 
 ## 1. What this is
 
@@ -8,12 +8,13 @@ A Chrome extension (Manifest V3) that checks the current tab, highlighted text o
 
 1. **Version 1** (tag `v1.0-gpt2`) scored text with GPT-2 statistics: perplexity, a one-model version of the Binoculars ratio, and burstiness. It couldn't tell clean human essays from AI text (section 5, item 1).
 2. **Version 2** (tag `v2.0-desklib`) runs a trained detector, `desklib/ai-text-detector-v1.01`, inside Chrome, on the graphics chip when possible and on the processor otherwise.
-3. **Version 2.1** (this one, tag `v2.1-background`) keeps the same detector. Scans now run in the background: they keep going when the popup closes, and the toolbar icon shows `...` while a scan runs and the score when it's done. The popup shows the result in one panel.
+3. **Version 2.1** (tag `v2.1-background`) keeps the same detector. Scans run in the background: they keep going when the popup closes, and the toolbar icon shows `...` while a scan runs and the score when it's done. The popup shows the result in one panel.
+4. **Version 2.2** (this one, tag `v2.2-textbox`) reads the text box that has the cursor, shows what each scan read (the READ line), and warns when a text has under 150 words.
 
 ## 2. Status
 
-1. Version 2.1 is complete. On Dec 4, 2026 it passed the end-to-end tests in Chrome on the graphics chip, on the processor, and with the internet blocked (section 7).
-2. Two questions are open for the owner (section 9).
+1. Version 2.2 is complete. On Dec 4, 2026 it passed the end-to-end tests in Chrome on the graphics chip, on the processor, and with the internet blocked (section 7).
+2. Three questions are open for the owner (section 9).
 3. The model file (477 MB) is not in git. `README.md` > Setup says how to download and verify it.
 4. GitHub blocks pushes that contain `lib/transformers.min.js` until the owner allows it once (section 11, item 7).
 
@@ -36,24 +37,25 @@ offscreen.js -> background.js  "save-result" or "scan-failed" when a scan ends,
                                "close-offscreen" when idle
 offscreen.js -> popup.js       progress events, each with tabId and url (dropped if no popup is open)
 background.js                  chrome.storage.session "tab:<id>" = { url, result, savedAt }
-                               or { url, error, source, savedAt }, deleted on chrome.tabs.onRemoved
+                               or { url, error, source, words, preview, savedAt },
+                               deleted on chrome.tabs.onRemoved
 ```
 
 | From -> to | Message | Purpose |
 |---|---|---|
 | popup -> background | `engine` `{tabId}` | Sent when the popup opens. Starts loading the model, returns the engine status, and puts this tab's badge right again (section 5, item 16). |
-| popup -> background | `scan-tab` `{tabId}` | Read the tab and queue a scan. Answers at once with `{ahead, source, text, url}`. |
-| popup -> background | `scan-text` `{tabId, url, text}` | Queue a scan of pasted text. It's saved to the tab the popup was opened on. |
+| popup -> background | `scan-tab` `{tabId}` | Read the tab and queue a scan. Answers at once with `{ahead, source, text, url, words, preview}`. |
+| popup -> background | `scan-text` `{tabId, url, text}` | Queue a scan of pasted text. It's saved to the tab the popup was opened on. Answers with `{ahead, source, words, preview}`. |
 | popup -> background | `read-tab` `{tabId}` | Read the tab's text without a scan, for Compare on Pangram. |
-| background -> offscreen | `status`, `preload` | Engine state: loaded, device, threads, load times, and `jobs` (`[{tabId, url, running}]`, the scan in progress and the ones waiting). `preload` also starts loading the model. |
-| background -> offscreen | `scan` `{tabId, url, text, source}` | Put a scan in line. Answers at once with `{ahead}`, the number of scans before it. A second scan for a tab that's already in line is refused. |
+| background -> offscreen | `status`, `preload` | Engine state: loaded, device, threads, load times, and `jobs` (`[{tabId, url, running, words, preview}]`, the scan in progress and the ones waiting). `preload` also starts loading the model. |
+| background -> offscreen | `scan` `{tabId, url, text, source, words, preview}` | Put a scan in line. Answers at once with `{ahead}`, the number of scans before it. A second scan for a tab that's already in line is refused. |
 | offscreen -> popup | `loading`, `ready`, `scan-started`, `scanning` `{frac, whole}`, `done`, `error` | Progress and results. Scan events carry `tabId` and `url`, and a popup uses only the ones for its tab's current page. |
 | offscreen -> background | `save-result`, `scan-failed`, `close-offscreen` | Save a tab's result or error and set its badge; close the offscreen page after 15 idle minutes |
 | offscreen <-> worker | `load`, `scan`, and events | All model work happens off the main thread |
 
 A scan, step by step:
 
-1. You click **Scan this tab**. The popup sends `scan-tab`. `background.js` reads the page with `chrome.scripting.executeScript` (the activeTab grant from your icon click), sets the tab's badge to `...`, and sends `scan` to the offscreen page. The offscreen page puts the scan in line and answers at once.
+1. You click **Scan this tab**. The popup sends `scan-tab`. `background.js` reads the page with `chrome.scripting.executeScript` (the activeTab grant from your icon click): the highlighted text, else the text box with the cursor, else the main article, else the whole page (section 5, item 20). It counts the words and keeps the first 200 characters for the READ line, sets the tab's badge to `...`, and sends `scan` to the offscreen page. The offscreen page puts the scan in line and answers at once.
 2. The popup shows "SCANNING ..." or "WAITING FOR ANOTHER SCAN TO FINISH ...". From here on, closing it changes nothing.
 3. The offscreen page runs the scan in the worker and relays the progress to any open popup.
 4. At the end, it sends `save-result` or `scan-failed` to `background.js`, which saves the outcome under `tab:<id>` and sets the badge: the score, or `!`. The badge is set only if the tab still shows the same page (section 5, item 17).
@@ -71,9 +73,9 @@ Why there are so many pieces:
 | File | What it does |
 |---|---|
 | `manifest.json` | Permissions: `activeTab`, `scripting`, `clipboardWrite`, `offscreen`, `storage`. No host permissions, and the badge needs none. The service worker is an ES module (`"type": "module"`). The COOP/COEP keys make extension pages cross-origin isolated, which multi-threaded WebAssembly needs. The CSP allows `wasm-unsafe-eval`. |
-| `popup.html`, `popup.css`, `popup.js` | The popup: one result panel across the top, then text details and actions. It starts scans through `background.js` and shows their progress, the saved result or the saved error. It holds nothing that a scan needs, so it can close at any time. |
-| `background.js` | Service worker. Reads the tab's text, queues scans, saves each result or error per tab, sets the per-tab badge, deletes results when a tab closes, and closes the offscreen page when asked. |
-| `shared.js` | Used by the popup and `background.js`: the storage key (`tab:<id>`) and the same-page test, which ignores the `#fragment`. |
+| `popup.html`, `popup.css`, `popup.js` | The popup: one result panel across the top, then text details and actions. It starts scans through `background.js` and shows their progress, the saved result or the saved error, the READ line and the short-text warning. It holds nothing that a scan needs, so it can close at any time. |
+| `background.js` | Service worker. Reads the tab's text (`grabPageText`, injected into the page), queues scans, saves each result or error per tab, sets the per-tab badge, deletes results when a tab closes, and closes the offscreen page when asked. |
+| `shared.js` | Used by the popup and `background.js`: the storage key (`tab:<id>`), the same-page test (it ignores the `#fragment`), the word count and preview for the READ line (`countWords`, `previewOf`), and the short-text limit (`SHORT_WORDS`, 150). The Chrome test imports `countWords` too. |
 | `offscreen.html`, `offscreen.js` | Hidden page that owns the worker, tracks engine status, keeps the scan queue, reports each scan's end to `background.js` and its progress to any open popup, and asks to be closed after 15 idle minutes (`IDLE_MINUTES`). |
 | `engine-worker.js` | Loads the tokenizer and model with transformers.js (WebGPU first, WebAssembly fallback), runs a warm-up pass, then runs scans. |
 | `detector.js` | The detection logic, shared by the worker, the popup and `background.js` (labels), and the Node test: text cleanup, sentence splitting, sections, scoring, thresholds. It imports nothing, so the service worker doesn't load the model library. |
@@ -103,6 +105,9 @@ Why there are so many pieces:
 17. **Scans carry their page address.** Every queued scan and every event has a `tabId` and a `url`. A popup treats a scan as its own only if both match its tab's current page, and a finished scan sets the badge only if the tab still shows that page. This was added when test planning showed that a scan of an old page could otherwise show up as the result of the page the tab had moved to.
 18. **One scan at a time,** as in v2.0. A second tab's popup says "WAITING FOR ANOTHER SCAN TO FINISH ...", and both tabs show `...`. A second scan for a tab that already has one in line is refused, and the tab keeps its `...`.
 19. **Wikipedia's "Signs of AI writing" is not used.** The owner asked to look at [the page](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing) (revision 1389425302 of Dec 3, 2026, CC BY-SA 4.0). A matcher built from its "Words to watch" lists found these signs per 100 words: AI texts `ai_blog` 0.3, `ai_essay` 1.6, `ai_original` 2.4, `ai_personal` 0.0, `ai_report` 1.5; human texts `human_pg_early` 0.7, `human_pg_goodtaste` 0.2, `human_pg_think` 0.2, `human_substack` 0.0. That's about 1.0 for the AI texts and 0.3 for the human ones overall, but 2 of the 5 AI texts had 0 or 1 sign, and the model scored all 5 at 100%. So the signs could only help explain a result. The owner chose not to use them. Note: the first counts given to the owner came from a matcher with a bug (its word lists could never match). The owner decided before seeing the corrected counts above, so this is open again (section 9).
+20. **Text boxes (v2.2).** The owner got 88% "Uncertain" for an AI text, but the popup showed only 73 tokens from the "WHOLE PAGE", so the scan had not read that text. A test in Chrome showed one cause: text typed or pasted into a `<textarea>` isn't part of the page's `innerText`, so only the page's other words were read. Now the text box with the cursor comes right after highlighted text: a `<textarea>` that holds text, or a rich editor box (`contenteditable`) if it's the only one in its document or shadow root. The code walks up to the outermost editable element to find the box. Editors that make each paragraph its own box are read as a page, so a click into one paragraph doesn't shrink the scan to that paragraph (test step 18). The cursor is followed into open shadow roots. One-line `<input>` boxes count only when text in them is highlighted, so a search box can't take over a scan.
+21. **READ line (v2.2).** It shows how many words were scanned and the first 200 characters, with runs of whitespace collapsed and the text as written (not in capitals). The popup cuts it to two lines, and its tooltip has all 200 characters. `background.js` makes the count and the preview, and they travel with the job, the result, the error and `status.jobs`, so live, saved, failed and running scans all show them.
+22. **Short-text warning (v2.2).** Under 150 words (`SHORT_WORDS`), "SHORT TEXT: LESS RELIABLE" shows under the verdict, and the badge tooltip adds "Short text (N words): less reliable." The README already named 150 words as the line for reliable results. The limit counts words, not tokens, to match the READ line.
 
 ## 6. How to test
 
@@ -110,17 +115,18 @@ Commands are in `README.md` > Testing. In short: `cd dev`, `npm install`, `npm r
 
 1. `fetch-corpus.mjs` downloads the human-written test texts and builds two half-human, half-AI texts. Human texts aren't committed because they belong to their authors. Sources are in `dev/corpus/README.md`.
 2. `test-detector.mjs` runs `detector.js` in Node with the bundled model on every text in `dev/corpus/`.
-3. `test-extension.mjs` loads the real extension into a fresh, headless Chrome profile with puppeteer-core. It serves test pages from a local server (127.0.0.1 only), clicks the toolbar button with `triggerAction`, and reads the badge with `chrome.action.getBadgeText`. It has 16 steps:
-   1. Steps 1 to 9: popup speed, the first scan, the saved result on reopen, the model staying loaded, a changed page, a new tab, a `#fragment` change, closing a tab, and a scan that finishes after the popup closes.
+3. `test-extension.mjs` loads the real extension into a fresh, headless Chrome profile with puppeteer-core. It serves test pages from a local server (127.0.0.1 only), clicks the toolbar button with `triggerAction`, and reads the badge with `chrome.action.getBadgeText`. It has 20 steps:
+   1. Steps 1 to 9: popup speed, the first scan (with a check of the READ line), the saved result on reopen, the model staying loaded, a changed page, a new tab, a `#fragment` change, closing a tab, and a scan that finishes after the popup closes.
    2. Steps 10 to 16: the badge shows `...` and then the score when the popup closes at once, a tab switch during a scan, two tabs at once (the second waits), a page change during a scan, a failed scan (`!`), a pasted-text scan, and the badge coming back after a reload.
-   3. Modes: `gpu`, `cpu` (graphics chip disabled; steps 1 to 4 only), and `gpu offline` (every hostname blocked, confirmed by a check fetch to huggingface.co).
-   4. It saves popup screenshots to `dev/screenshots/` (gitignored).
+   3. Steps 17 to 20: a plain text box with the cursor in it, a chat-style editor box, a page where each paragraph is its own editor box (read as a page), the READ line on a saved result and on a failed scan, and the short-text warning in the popup and the badge tooltip.
+   4. Modes: `gpu`, `cpu` (graphics chip disabled; steps 1 to 4 only), and `gpu offline` (every hostname blocked, confirmed by a check fetch to huggingface.co).
+   5. It saves popup screenshots to `dev/screenshots/` (gitignored).
 
 ## 7. Test results (Dec 4, 2026)
 
 Test workstation: Windows 10 laptop, Intel i5-1135G7 with Iris Xe graphics, 16 GB RAM, Chrome 158, Node 24.
 
-Detector, from `test-detector.mjs`. Chrome gave the same scores where both were run. The detector did not change in v2.1.
+Detector, from `test-detector.mjs`. Chrome gave the same scores where both were run. The detector has not changed since v2.0.
 
 | Text | Written by | Whole-text P(AI) | Verdict | Section map |
 |---|---|---|---|---|
@@ -134,19 +140,21 @@ Detector, from `test-detector.mjs`. Chrome gave the same scores where both were 
 
 An earlier, informal run used a copy of `human_pg_think` that an extraction bug had cut off at 531 words, and it scored 0.373. The fixed 600-word copy scores 0.854. The same fix (decoding the site as Windows-1252) moved `human_pg_early` from 0.113 to 0.158.
 
-End to end, from `test-extension.mjs` on v2.1. Timings are from headless Chrome. All checks passed in all three modes.
+End to end, from `test-extension.mjs` on v2.2. Timings are from headless Chrome. All checks passed in all three modes. The GPU column is the second of two GPU runs; the first passed too but was slow (see the note below the lists).
 
 | Check | GPU | CPU | GPU, offline |
 |---|---|---|---|
-| Popup appears: first open / reopened while the model loads | 0.6 s / 0.1 s | 0.4 s / not recorded | 0.5 s / 0.1 s |
-| First scan, including model load (343-token AI post) | 12.3 s, 100%, badge `100` | 13.9 s, 100%, badge `100` | 13.7 s, 100%, badge `100` |
-| Model load: tokenizer + model + warm-up | 0.3 + 7.2 + 2.7 s | 0.3 + 4.5 + 2.6 s (4 threads) | 0.3 + 8.2 + 3.0 s |
+| Popup appears: first open / reopened while the model loads | 0.5 s / 0.1 s | 0.3 s / 0.1 s | 0.4 s / 0.1 s |
+| First scan, including model load (343-token AI post) | 14.4 s, 100%, badge `100` | 11.2 s, 100%, badge `100` | 12.4 s, 100%, badge `100` |
+| Model load: tokenizer + model + warm-up | 0.2 + 7.5 + 3.9 s | 0.2 + 4.0 + 1.4 s (4 threads) | 0.2 + 6.9 + 3.3 s |
 | Reopen shows the saved result, and no new scan starts | 0.1 s | 0.1 s | 0.1 s |
-| Rescan with the model loaded | 2.8 s | 8.0 s | 2.8 s |
-| Same tab, new page: badge cleared and note shown, then the human post scanned | 2%, 11.4 s, badge `2` | not run | 2%, 10.4 s, badge `2` |
-| New tab: essay (714 tokens) | 16%, 14.2 s | not run | 16%, 15.4 s |
+| Rescan with the model loaded | 3.2 s | 7.0 s | 2.8 s |
+| Same tab, new page: badge cleared and note shown, then the human post scanned | 2%, 12.0 s, badge `2` | not run | 2%, 11.4 s, badge `2` |
+| New tab: essay (714 tokens) | 16%, 16.0 s | not run | 16%, 14.4 s |
 | Steps 7 to 9: `#fragment` change keeps the result and badge, closing a tab deletes the result, a scan is saved after the popup closed | pass | not run | pass |
 | Steps 10 to 16: background scans and badge | pass | not run | pass |
+| Step 17: the blog post pasted into a plain text box | TEXT BOX, 343 tokens, 100%, 4.0 s | not run | TEXT BOX, 343 tokens, 100%, 2.7 s |
+| Steps 18 to 20: editor boxes, READ line, short-text warning | pass | not run | pass |
 
 What steps 10 to 16 showed in the GPU run:
 
@@ -158,7 +166,15 @@ What steps 10 to 16 showed in the GPU run:
 6. Pasted text, popup closed at once: `...` 0.4 s later, then `100`. The popup showed the source as "PASTED TEXT" (350 tokens).
 7. Reload: the essay tab's badge was empty. Opening its popup showed the saved result and put `16` back.
 
-Speed varies between runs. In two GPU runs on the same day, the first scan took 22.5 s and 28.7 s. In the other recorded runs it took 9.8 to 14.9 s. The cause is not known.
+What steps 17 to 20 showed in the GPU run:
+
+1. Text box: the popup showed FROM "TEXT BOX" and `READ (302 WORDS): "If you have ever stared at an overflowing inbox on a Monday morning and wondered ...`. The 343 tokens and the 100% score match the same text as an article.
+2. Chat-style editor box, the only one on the page: TEXT BOX, 268 words and 315 tokens, the same as the article version.
+3. A page of 14 paragraphs, each its own editor box, with the cursor in the first: MAIN CONTENT, 509 words and 602 tokens, the same as the article version.
+4. After reopening the popup: the essay showed `READ (598 WORDS)` with its first words, and the failed short page showed `READ (9 WORDS): "Back soon. The shop is closed for the holiday."`.
+5. A 100-word text: "SHORT TEXT: LESS RELIABLE" under the verdict, and the tooltip "Likely AI-generated: 100% AI probability for the whole text. Short text (100 words): less reliable. Click for details." The 598-word essay showed no warning.
+
+Speed varies between runs. In three GPU runs on the same day, the first scan took 22.5 s, 24.0 s and 28.7 s. In the 24.0 s run, the model load alone took 19.9 s (0.5 + 14.2 + 5.1 s), and the later scans were slower too. In the other recorded runs, the first scan took 9.8 to 14.9 s. Each slow run was the first GPU run of a test session. The cause is not known.
 
 In every run, pages were cross-origin isolated and the browser cache held nothing (the model is read from the extension folder). In the offline runs, a check fetch to huggingface.co was confirmed blocked.
 
@@ -173,11 +189,14 @@ In every run, pages were cross-origin isolated and the browser cache held nothin
 7. Some pages can't be read: Chrome's own pages, the Chrome Web Store, and pages that draw text on a canvas (like Google Docs). Pasting works for those.
 8. After a page reload, the badge comes back only when you open the popup on that tab. Doing it without the popup would need the `tabs` permission, which adds an install warning about reading your browsing history.
 9. Scans run one at a time, so a long scan on one tab makes the others wait.
+10. A text box is read only while it has the cursor. Text in a frame (`<iframe>`) can't be read, even when highlighted, because the reader runs only in the top page.
+11. Text with few full sentences gives the model little to judge. An AI-written text of 358 words that was mostly lists (instructions and device details) scored 0.116, "Likely human-written". No part of it scored as AI (0.006 to 0.545).
 
 ## 9. Open questions for the owner
 
 1. **Wikipedia signs.** The owner decided against them before seeing the corrected counts (section 5, item 19). The options were: a hints panel at the top right; one warning line for strong signs only, such as chatbot leftovers ("as an AI language model"), chatbot link tags (`utm_source=chatgpt.com`) and placeholders ("[Your Name]"); or none.
 2. **Per-tab memory defaults.** These can change: "same page" ignores the `#fragment`, a changed page hides the old result and shows a note, pasted-text scans are saved to the current tab, and everything clears when the tab closes or Chrome restarts.
+3. **Text boxes without the cursor.** A text box is read only while the cursor is in it. If you paste a text into a website's box and then click that site's button, the cursor leaves the box, and the scan reads the page instead (the READ line shows this). Reading the largest text box that holds text, even without the cursor, would cover that case, but it could pick a box you didn't mean.
 
 ## 10. Ideas for next steps
 
@@ -191,7 +210,7 @@ In every run, pages were cross-origin isolated and the browser cache held nothin
 1. Bump `version` in `manifest.json`.
 2. Run the tests in section 6 and update `README.md` and this file.
 3. The repo is public. Before committing, check the staged files for personal details such as local paths, names or email addresses, and scan them for secrets.
-4. Commit, tag (`vX.Y-name`, like `v1.0-gpt2`, `v2.0-desklib` and `v2.1-background`), and push `main` and the tag.
+4. Commit, tag (`vX.Y-name`, like `v1.0-gpt2`, `v2.0-desklib`, `v2.1-background` and `v2.2-textbox`), and push `main` and the tag.
 5. The commit identity is set in this repo's local git config (a GitHub no-reply address). Leave it as it is.
 6. Model files (`*.onnx`, `*.onnx_data`) are gitignored because of GitHub's 100 MB file limit. If the model changes, update its `NOTICE.md` (source, commit, SHA-256) and the README's setup steps.
 7. **GitHub push protection.** The first push of v2.0 was blocked with "Mistral AI API Key" at `lib/transformers.min.js:40`. It's a false positive. That file is the unchanged transformers.js 4.3.2 file from npm (same SHA-256, section 4), and line 40 is one minified line of about 180,000 characters. It contains a model class name (`Mistral3For` + `ConditionalGeneration`, written split here so this file doesn't trigger the same block) that has the shape of a Mistral key: 32 letters and digits, next to the word "Mistral". It also contains a public gist link with a 32-character ID. GitHub doesn't say which string it matched. A scan with gitleaks' rules plus AI-provider key patterns found no real key in the history or the working tree. To push, the repo owner opens the unblock link from the push error, chooses "It's a false positive", allows the secret, and pushes within 3 hours ([GitHub docs](https://docs.github.com/en/code-security/secret-scanning/working-with-secret-scanning-and-push-protection/working-with-push-protection-from-the-command-line)). A new transformers.js file can trigger this again.

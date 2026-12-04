@@ -12,6 +12,7 @@
   --mono: "IBM Plex Mono", "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body {
   margin: 0; padding: 12px; width: 620px;
   background: var(--page); color: var(--text);
@@ -53,7 +54,9 @@ body {
 /* Score and verdict side by side. The score keeps a fixed width so "100%" doesn't move the verdict. */
 .headline { display: flex; align-items: center; gap: 18px; min-height: 50px; }
 .headline .big { flex: none; min-width: 2.6em; }
-.headline .line { flex: 1; }
+.headline .status { flex: 1; }
+/* Under the verdict: a warning when the text is too short for a reliable score. */
+.caution { margin-top: 4px; font-size: 10.5px; color: var(--unsure); }
 
 /* Section map / progress bar: white while working, colored by section when done */
 .bars { display: flex; gap: 3px; height: 28px; margin-top: 12px; }
@@ -81,7 +84,12 @@ body {
 .line.verdict { color: var(--tone, var(--text)); font-weight: 600; font-size: 14px; }
 .line.err { color: var(--ai); }
 
-/* Text details */
+/* Text details. The READ line shows the start of the scanned text as it is written
+   (not in capitals), cut to two lines. */
+.read {
+  margin-top: 6px; color: var(--dim); text-transform: none; letter-spacing: .02em;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
+}
 textarea {
   margin: 8px 0; height: 54px; resize: none; width: 100%;
   background: transparent; color: var(--text); border: 1px solid var(--line);

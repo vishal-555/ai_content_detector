@@ -1,6 +1,7 @@
 // Background service worker. It owns the scans, so a scan keeps running after the popup closes.
-// 1. Reads the page text (with the access Chrome gives when you click the icon) and hands it
-//    to the hidden engine page (offscreen.js), which runs the model.
+// 1. Reads the page text (with the access Chrome gives when you click the icon): the
+//    highlighted text, else the text box that has the cursor, else the main article, else
+//    the whole page. Hands it to the hidden engine page (offscreen.js), which runs the model.
 // 2. Shows each tab's scan on the toolbar icon: "..." while it runs or waits, then the
 //    whole-text score in the verdict color, or "!" if the scan failed.
 // 3. Remembers each tab's last result or error (chrome.storage.session) until the tab closes.
@@ -8,7 +9,7 @@
 // 4. Opens the engine page when needed, and closes it when it has been idle, to free memory.
 //    Offscreen pages can't close themselves, so they ask us.
 import { labelFor, verdictFor } from './detector.js';
-import { tabKey, samePage } from './shared.js';
+import { tabKey, samePage, SHORT_WORDS, countWords, previewOf } from './shared.js';
 
 const DEFAULT_TITLE = 'Check this tab for AI text';
 const BADGE = {
@@ -21,18 +22,20 @@ const BADGE = {
 
 /* ---------- Toolbar icon ---------- */
 // state: 'running', 'error', or the whole-text probability (0 to 1).
-async function setBadge(tabId, state, detail = '') {
+// info: { error } for 'error', { words } for a result.
+async function setBadge(tabId, state, info = {}) {
   let text;
   let colors;
   let title;
   if (state === 'running') {
     text = '...'; colors = BADGE.running; title = 'Scanning this tab for AI text ...';
   } else if (state === 'error') {
-    text = '!'; colors = BADGE.error; title = `Scan failed: ${detail}`;
+    text = '!'; colors = BADGE.error; title = `Scan failed: ${info.error}`;
   } else {
     const score = Math.round(state * 100);
+    const short = Number.isFinite(info.words) && info.words < SHORT_WORDS ? ` Short text (${info.words} words): less reliable.` : '';
     text = String(score); colors = BADGE[labelFor(state)];
-    title = `${verdictFor(state)}: ${score}% AI probability for the whole text. Click for details.`;
+    title = `${verdictFor(state)}: ${score}% AI probability for the whole text.${short} Click for details.`;
   }
   try {
     await Promise.all([
@@ -58,7 +61,8 @@ async function showSavedBadge(tabId) {
   if (!tab) return;
   const saved = (await chrome.storage.session.get(tabKey(tabId)))[tabKey(tabId)];
   if (tab.url && saved && samePage(tab.url, saved.url)) {
-    await setBadge(tabId, saved.error ? 'error' : saved.result.pAI, saved.error);
+    if (saved.error) await setBadge(tabId, 'error', { error: saved.error });
+    else await setBadge(tabId, saved.result.pAI, { words: saved.result.words });
   } else {
     await clearBadge(tabId);
   }
@@ -108,15 +112,37 @@ async function callEngine(msg) {
 }
 
 /* ---------- Page text ---------- */
-// Runs inside the page, only after you click Scan (activeTab permission).
+// Runs inside the page, only after you click Scan (activeTab permission). It must not use
+// anything from outside itself. Order: highlighted text, the text box that has the cursor,
+// the main article, the whole page.
 function grabPageText() {
   const url = location.href;
-  const el = document.activeElement;
+  // The element with the cursor, also inside web components (open shadow roots).
+  let el = document.activeElement;
+  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+
+  // 1. Highlighted text, in a text box or on the page.
   if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') && el.selectionEnd > el.selectionStart) {
     return { text: el.value.slice(el.selectionStart, el.selectionEnd), source: 'SELECTION', url };
   }
   const sel = String(window.getSelection() || '').trim();
   if (sel.length > 0) return { text: sel, source: 'SELECTION', url };
+
+  // 2. The text box that has the cursor, if it holds text. Text typed or pasted into a
+  //    plain text box is not part of the page text, so it has to be read here.
+  if (el?.tagName === 'TEXTAREA' && el.value.trim()) return { text: el.value, source: 'TEXT BOX', url };
+  //    A rich editor box (contenteditable, as in many chat apps) counts only if it is the
+  //    only one on the page. Editors that make each paragraph its own box (such as Notion)
+  //    are read as a page, so one click into a paragraph doesn't shrink the scan to it.
+  if (el?.isContentEditable) {
+    let box = el;
+    while (box.parentElement?.isContentEditable) box = box.parentElement;
+    const boxes = [...box.getRootNode().querySelectorAll('[contenteditable]')]
+      .filter((e) => e.isContentEditable && !e.parentElement?.isContentEditable);
+    if (boxes.length === 1 && box.innerText.trim()) return { text: box.innerText, source: 'TEXT BOX', url };
+  }
+
+  // 3. The main article, or else the whole page.
   const main = document.querySelector('article, main, [role="main"]');
   return { text: (main || document.body).innerText, source: main ? 'MAIN CONTENT' : 'WHOLE PAGE', url };
 }
@@ -165,21 +191,24 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         if (Number.isInteger(msg.tabId)) await syncBadge(msg.tabId, status);
         return status;
       }
+      // Each scan carries its word count and first words, so the popup can show what it read.
       case 'scan-tab': {
         const page = await readTab(msg.tabId);
-        const queued = await startScan({ tabId: msg.tabId, url: page.url, text: page.text, source: page.source });
-        return { ...queued, source: page.source, text: page.text, url: page.url };
+        const about = { words: countWords(page.text), preview: previewOf(page.text) };
+        const queued = await startScan({ tabId: msg.tabId, url: page.url, text: page.text, source: page.source, ...about });
+        return { ...queued, source: page.source, text: page.text, url: page.url, ...about };
       }
       case 'scan-text': {
-        const queued = await startScan({ tabId: msg.tabId, url: msg.url || '', text: msg.text, source: 'PASTED TEXT' });
-        return { ...queued, source: 'PASTED TEXT' };
+        const about = { words: countWords(msg.text), preview: previewOf(msg.text) };
+        const queued = await startScan({ tabId: msg.tabId, url: msg.url || '', text: msg.text, source: 'PASTED TEXT', ...about });
+        return { ...queued, source: 'PASTED TEXT', ...about };
       }
       case 'read-tab':
         return readTab(msg.tabId);
       case 'save-result':
         return saveOutcome(msg.tabId, msg.url, { result: msg.result });
       case 'scan-failed':
-        return saveOutcome(msg.tabId, msg.url, { error: msg.error, source: msg.source || '' });
+        return saveOutcome(msg.tabId, msg.url, { error: msg.error, source: msg.source || '', words: msg.words, preview: msg.preview });
       case 'close-offscreen':
         return chrome.offscreen.closeDocument().catch(() => {});
       default:

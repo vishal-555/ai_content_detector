@@ -3,7 +3,7 @@
 // going after this popup closes. The toolbar icon shows "..." while a tab's scan runs,
 // then its score. Each tab's last result is kept (chrome.storage.session) until the tab closes.
 import { labelFor, verdictFor } from './detector.js';
-import { tabKey, samePage } from './shared.js';
+import { tabKey, samePage, SHORT_WORDS } from './shared.js';
 
 const PANGRAM_URL = 'https://www.pangram.com/';
 const N_BARS = 64;
@@ -22,6 +22,7 @@ let started = false;      // that scan has left the line and is running
 let hasOutcome = false;   // a result or an error is on screen
 let engineLoaded = false;
 let notice = '';          // shown on the status line when there is nothing else to show
+let readWords = null;     // word count of the text on screen, for the short-text warning
 
 /* ---------- Visuals ---------- */
 function setLine(text, kind = '') {
@@ -60,14 +61,28 @@ function setMap(r) {
     : 'ONE SECTION: THE TEXT IS TOO SHORT FOR A MAP.';
 }
 
+// What the scan read: its word count and first words, so a wrong read is easy to see.
+// textContent and title are plain text, so page text can't inject anything.
+function showRead(words, preview) {
+  readWords = Number.isFinite(words) ? words : null;
+  const shown = readWords !== null && !!preview;
+  $('read').hidden = !shown;
+  if (!shown) return;
+  $('read').textContent = `READ (${readWords.toLocaleString()} WORD${readWords === 1 ? '' : 'S'}): "${preview}"`;
+  $('read').title = preview;
+}
+function showCaution(on) { $('caution').hidden = !on; }
+
 function showVerdict(p) {
   setTone(labelFor(p));
   $('prob').textContent = pct(p);
   setLine(verdictFor(p).toUpperCase(), 'verdict');
+  showCaution(readWords !== null && readWords < SHORT_WORDS);
 }
 
 function showResult(r, note = '') {
   hasOutcome = true;
+  showRead(r.words, r.preview); // first, so the verdict knows whether the text is short
   showVerdict(r.pAI);
   setMap(r);
   const parts = [`${r.tokens.toLocaleString()} TOKENS`, `${r.sections.length} SECTION${r.sections.length === 1 ? '' : 'S'}`];
@@ -80,6 +95,7 @@ function showResult(r, note = '') {
 function clearResult() {
   hasOutcome = false;
   setTone(null);
+  showCaution(false);
   setProgress(0);
   $('prob').textContent = '--';
   $('mapnote').textContent = MAP_NOTE;
@@ -154,6 +170,7 @@ chrome.runtime.onMessage.addListener((msg) => {
   } else if (msg.type === 'error' && mine) {
     scanEnded();
     showError(msg.error);
+    if (msg.preview) showRead(msg.words, msg.preview);
   } else if (msg.type === 'error' && msg.tabId == null) {
     $('engine').textContent = 'ERROR';
     if (!hasOutcome && !scanning) setLine(String(msg.error).toUpperCase(), 'err');
@@ -173,6 +190,7 @@ async function startScan(kind) {
     lastText = text;
   }
   showScanning(false);
+  showRead(null, ''); // the old READ line belongs to the old result
   started = false;
   setLine('STARTING SCAN ...');
   try {
@@ -182,6 +200,7 @@ async function startScan(kind) {
     if (r.url) tab.url = r.url; // the address the page reported, in case it changed since this popup opened
     if (r.text) lastText = r.text;
     $('source').textContent = r.source;
+    showRead(r.words, r.preview);
     if (scanning && !started && $('line').textContent === 'STARTING SCAN ...') {
       setLine(r.ahead > 0 ? WAITING : engineLoaded ? 'ANALYZING ...' : 'LOADING MODEL ...');
     }
@@ -215,6 +234,7 @@ async function init() {
       else if (saved.error) {
         showError(`LAST SCAN FAILED: ${saved.error}`, `FAILED ${clock(saved.savedAt)}`);
         $('source').textContent = saved.source || '--';
+        showRead(saved.words, saved.preview);
       }
     } else if (saved) {
       notice = 'THIS TAB HAS CHANGED PAGE SINCE ITS LAST SCAN.';
@@ -232,6 +252,7 @@ async function init() {
     const job = tab?.id != null ? s.jobs?.find((j) => j.tabId === tab.id) : null;
     if (job && samePage(job.url, tab.url)) {
       showScanning(!job.running);
+      showRead(job.words, job.preview);
     } else if (!hasOutcome) {
       if (job) notice = 'THIS TAB HAS CHANGED PAGE SINCE ITS LAST SCAN.'; // that scan is for the old page
       setLine(notice || (s.loaded ? 'READY. SCAN THIS TAB OR PASTE TEXT.' : 'LOADING MODEL ...'));

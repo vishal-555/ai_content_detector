@@ -2,7 +2,7 @@
 
 Click the icon on any tab to check its text for AI-generated writing. A trained detector model runs inside Chrome, on the graphics chip when it can and on the processor otherwise. No API key, no account, and scans work offline: the text never leaves your workstation.
 
-This is version 2.1, built on the desklib AI text detector. Version 1 (a GPT-2 based scorer) is kept under the git tag `v1.0-gpt2`.
+This is version 2.2, built on the desklib AI text detector. Version 1 (a GPT-2 based scorer) is kept under the git tag `v1.0-gpt2`.
 
 ## Setup
 
@@ -25,10 +25,15 @@ After changing or updating any file here, click the reload icon on the extension
 
 ## Use
 
-1. Open a tab, click the icon, then **Scan this tab**. It reads the page's main article, or only the text you highlighted.
-2. You don't have to wait with the popup open. Close it, change tabs or use another app: the scan keeps running, and the icon shows how it's going (see the table below).
-3. For Google Docs, PDFs or anything it can't read, paste the text into the box and click **Scan pasted text**. This scan also keeps running after you close the popup.
-4. **Compare on Pangram** copies the text to your clipboard and opens pangram.com, so you can paste it into their free checker for a second opinion.
+1. Open a tab, click the icon, then **Scan this tab**. It reads the first of these that it finds:
+   1. The text you highlighted.
+   2. The text box that has the cursor, if it holds text. For example, the box on another website where you pasted a text. A box counts only while the cursor is in it. In editors that make each paragraph its own box, such as Notion, the page is read instead.
+   3. The page's main article.
+   4. The whole page.
+2. Check the READ line under the result. It shows how many words were scanned and how the text starts. If it's not the text you meant, highlight the text and scan again, or paste it into the extension's box.
+3. You don't have to wait with the popup open. Close it, change tabs or use another app: the scan keeps running, and the icon shows how it's going (see the table below).
+4. For Google Docs, PDFs or anything it can't read, paste the text into the box and click **Scan pasted text**. This scan also keeps running after you close the popup.
+5. **Compare on Pangram** copies the text to your clipboard and opens pangram.com, so you can paste it into their free checker for a second opinion.
 
 The toolbar icon shows the scan of the tab you're looking at:
 
@@ -42,15 +47,15 @@ Each tab has its own symbol. On another tab, the icon shows that tab's own state
 
 Speed, measured in testing on a laptop with Intel Iris Xe graphics:
 
-1. The model starts loading as soon as you open the popup and stays loaded for 15 minutes after your last scan. Loading usually takes about 8 to 15 seconds. In two test runs it was slower, and the first scan took about 23 and 29 seconds.
-2. Once it's loaded, a 300-word post takes about 3 seconds on the graphics chip (8 to 9 on the processor). A 500 to 600-word article takes about 10 to 16 seconds on the graphics chip, because the section map reads the text a second time in pieces. The verdict shows up before the map.
+1. The model starts loading as soon as you open the popup and stays loaded for 15 minutes after your last scan. Loading usually takes about 8 to 15 seconds. Some test runs were slower overall, and the first scan then took up to 29 seconds.
+2. Once it's loaded, a 300-word post takes about 3 seconds on the graphics chip (7 to 9 on the processor). A 500 to 600-word article takes about 10 to 16 seconds on the graphics chip, because the section map reads the text a second time in pieces. The verdict shows up before the map.
 
 ## Reading the result
 
 | Panel | What it shows |
 |---|---|
-| **AI probability** (top) | The main result: the model's probability that the text is AI-written, from reading the whole text at once. 90% or more is "Likely AI-generated", 50% to 89% is "Uncertain", under 50% is "Likely human-written". Under it is a rough section map: the text is cut into sections of about 300 tokens (about 250 words), and each section is scored on its own (red = AI, amber = unsure, green = human). Hover a bar to read its section. While a scan runs, the bar shows its progress. |
-| **Text details** (bottom left) | Length in tokens, number of sections, where the text came from, and whether the model runs on the graphics chip (GPU) or the processor (CPU). |
+| **AI probability** (top) | The main result: the model's probability that the text is AI-written, from reading the whole text at once. 90% or more is "Likely AI-generated", 50% to 89% is "Uncertain", under 50% is "Likely human-written". Under it is a rough section map: the text is cut into sections of about 300 tokens (about 250 words), and each section is scored on its own (red = AI, amber = unsure, green = human). Hover a bar to read its section. While a scan runs, the bar shows its progress. Under 150 words, "SHORT TEXT: LESS RELIABLE" appears under the verdict and in the icon's tooltip. |
+| **Text details** (bottom left) | The READ line (how many words were scanned and how the text starts), the length in tokens, the number of sections, where the text came from (SELECTION, TEXT BOX, MAIN CONTENT, WHOLE PAGE or PASTED TEXT), and whether the model runs on the graphics chip (GPU) or the processor (CPU). |
 | **Actions** (bottom right) | The scan buttons and Compare on Pangram. |
 
 1. The whole-text score is the result to go by. The section map is rougher, because a section gives the model less text to judge.
@@ -58,11 +63,11 @@ Speed, measured in testing on a laptop with Intel Iris Xe graphics:
 3. A text under about 350 words usually has only one section, so it gets no map. The popup says so.
 4. Texts up to about 760 tokens (about 630 words) are read in one pass. Longer texts are read in parts of about 500 tokens, and the whole-text score is their average, weighted by length.
 5. Up to 2,048 tokens (about 1,700 words) are analyzed per scan. For longer texts, "FIRST PART ONLY" appears next to the token count.
-6. Under about 40 tokens (about 30 words) the scan fails and asks for more text. Under about 150 words, results are much less reliable.
+6. Under about 40 tokens (about 30 words) the scan fails and asks for more text. Under 150 words, results are much less reliable, and the popup and the icon's tooltip say so.
 
 ## Saved results
 
-Each tab remembers its last result until you close the tab, so reopening the popup shows it again, marked "SAVED" with the time. A failed scan is remembered the same way, with the reason.
+Each tab remembers its last result until you close the tab, so reopening the popup shows it again, marked "SAVED" with the time and with its READ line. A failed scan is remembered the same way, with the reason and what it read.
 
 1. A result belongs to the page it came from. If the tab has moved to a different page since, the popup shows a note instead of the old result, and the icon shows nothing. Changes after `#` in the address (jumping around within a page) count as the same page.
 2. If a tab changes page while its scan runs, the result is saved for the old page and doesn't show on the new one.
@@ -83,6 +88,8 @@ Tested Dec 2026 on 11 texts. That's a sanity check, not a measured accuracy rate
 1. Treat the score as a hint, never as proof. Don't use it on its own to accuse anyone of using AI.
 2. It has only been tested on English text.
 3. Like other AI detectors, it can be fooled by AI text that has been paraphrased or "humanized", and it can wrongly flag formal or non-native English writing.
+4. Text with few full sentences, such as lists, settings or specifications, gives the model little to judge. In one test, an AI-written text that was mostly lists (instructions and device details) scored 12%, "Likely human-written".
+5. A text box counts only while the cursor is in it. Text inside a frame (a page shown inside the page) can't be read, even when highlighted. Paste that text instead.
 
 ## Privacy
 
@@ -106,13 +113,14 @@ The `dev/` folder has the test tools. They were run with Node.js 24, and the Chr
 1. `cd dev`, then `npm install`.
 2. `npm run corpus` downloads the human-written test texts. They belong to their authors, so they aren't in the repo.
 3. `npm run test:detector` scores every test text with Node, using the extension's own code and model.
-4. `npm run test:extension` runs the real extension in Chrome: scans, saved results, tab changes, the model staying loaded, and the icon symbols. It also checks that a scan finishes when you close the popup at once, change tabs, or start two scans together. `npm run test:extension:cpu` tests the processor fallback, and `npm run test:extension:offline` runs with every website blocked. If Chrome isn't in the default Windows location, set `CHROME_PATH`.
+4. `npm run test:extension` runs the real extension in Chrome: scans, saved results, tab changes, the model staying loaded, the icon symbols, text boxes, the READ line and the short-text warning. It also checks that a scan finishes when you close the popup at once, change tabs, or start two scans together. `npm run test:extension:cpu` tests the processor fallback, and `npm run test:extension:offline` runs with every website blocked. If Chrome isn't in the default Windows location, set `CHROME_PATH`.
 
 ## Versions
 
-1. `v2.1-background`: this version. Scans keep running after the popup closes, the icon shows their progress, and the result is in one panel.
-2. `v2.0-desklib`: the first desklib version, with a four-panel popup.
-3. `v1.0-gpt2`: the earlier GPT-2 based scorer. Instead of a bundled model, it downloads GPT-2 (about 130 MB) from Hugging Face on first use. Run `git checkout v1.0-gpt2` to try it.
+1. `v2.2-textbox`: this version. Scans read the text box that has the cursor, the popup shows what each scan read, and it warns when a text has under 150 words.
+2. `v2.1-background`: scans keep running after the popup closes, the icon shows their progress, and the result is in one panel.
+3. `v2.0-desklib`: the first desklib version, with a four-panel popup.
+4. `v1.0-gpt2`: the earlier GPT-2 based scorer. Instead of a bundled model, it downloads GPT-2 (about 130 MB) from Hugging Face on first use. Run `git checkout v1.0-gpt2` to try it.
 
 ## Credits
 
