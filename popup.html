@@ -1,0 +1,67 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="grid">
+    <!-- Row 1 -->
+    <section class="cell">
+      <div id="state" class="label">READY</div>
+      <svg id="gauge" class="gauge" viewBox="0 0 160 160" aria-hidden="true"></svg>
+    </section>
+
+    <section class="cell">
+      <div class="label">AI SHARE OF TEXT</div>
+      <div id="bars" class="bars" title="Text map: each bar is a slice of the text, start to end"></div>
+      <div class="split"><span id="share">--</span><span>OF TEXT LOOKS AI</span></div>
+      <div class="legend small"><i class="sw ai"></i>AI <i class="sw unsure"></i>UNSURE <i class="sw human"></i>HUMAN</div>
+      <div class="bottom" id="verdict">VERDICT --</div>
+    </section>
+
+    <section class="cell">
+      <div class="label">PERPLEXITY</div>
+      <div id="ppl" class="big">--</div>
+      <div class="bottom small">LOWER = MORE PREDICTABLE<br>= MORE AI-LIKE</div>
+    </section>
+
+    <!-- Row 2 -->
+    <section class="cell">
+      <div class="label">SIGNALS</div>
+      <div class="kv"><span>OVERALL SCORE</span><b id="overall">--</b></div>
+      <div class="kv"><span>SURPRISE RATIO</span><b id="ratio">--</b></div>
+      <div class="kv"><span>BURSTINESS</span><b id="burst">--</b></div>
+      <div class="bottom small">LOWER VALUES LEAN AI</div>
+    </section>
+
+    <section class="cell">
+      <div class="label">TEXT DETAILS</div>
+      <div id="tokens" class="small">0 TOKENS</div>
+      <textarea id="paste" placeholder="PASTE TEXT HERE, OR HIGHLIGHT TEXT ON THE PAGE AND SCAN THE TAB"></textarea>
+      <div class="split small bottomRow">
+        <div><span class="dim">FROM</span><br><span id="source">--</span></div>
+        <div><span class="dim">MODEL</span><br>GPT-2 (LOCAL)</div>
+      </div>
+    </section>
+
+    <section class="cell">
+      <div class="label">ACTIONS</div>
+      <div class="actions">
+        <button id="scanTab">SCAN THIS TAB</button>
+        <button id="scanPaste">SCAN PASTED TEXT</button>
+        <button id="compare">COMPARE ON PANGRAM</button>
+      </div>
+    </section>
+
+    <!-- Row 3: per-section breakdown -->
+    <section class="cell wide">
+      <div class="label">SECTIONS <span id="secCount" class="dim"></span></div>
+      <ol id="sections" class="sections"><li class="empty">SCAN SOMETHING TO SEE EACH SECTION'S SCORE</li></ol>
+    </section>
+
+    <footer id="status" class="status">FREE LOCAL ESTIMATE. A HINT, NOT PROOF.</footer>
+  </main>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

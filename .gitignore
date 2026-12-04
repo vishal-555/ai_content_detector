@@ -1,0 +1,9 @@
+# Model weights are too big for GitHub (100 MB per-file limit), so they stay local.
+# Where to download them, and their SHA-256, is in models/*/NOTICE.md.
+*.onnx
+*.onnx_data
+
+# Windows / macOS clutter
+Thumbs.db
+Desktop.ini
+.DS_Store

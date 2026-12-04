@@ -1,0 +1,99 @@
+:root {
+  --page: #141414;
+  --panel: #0a0a0a;
+  --line: #2a2a2a;
+  --text: #f2f2f2;
+  --dim: #8a8a8a;
+  --off: #2e2e2e;
+  --mono: "IBM Plex Mono", "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 12px; width: 720px;
+  background: var(--page); color: var(--text);
+  font: 12px/1.35 var(--mono); letter-spacing: .06em; text-transform: uppercase;
+}
+.grid {
+  display: grid; grid-template-columns: 0.9fr 1.2fr 1fr;
+  border: 1px solid var(--line); background: var(--panel);
+}
+.cell {
+  position: relative; display: flex; flex-direction: column;
+  padding: 16px 18px; min-height: 164px;
+  border-right: 1px solid var(--line); border-bottom: 1px solid var(--line);
+}
+.cell:nth-child(3n) { border-right: 0; }
+.label { font-size: 12px; margin-bottom: 10px; }
+.small { font-size: 10.5px; }
+.dim { color: var(--dim); }
+.bottom { margin-top: auto; padding-top: 10px; }
+.big { font-size: 26px; letter-spacing: .02em; text-transform: none; }
+
+/* Radial gauge */
+.gauge { width: 112px; height: 112px; align-self: center; margin-top: 2px; }
+.gauge line { stroke: var(--off); stroke-width: 3; stroke-linecap: butt; transition: stroke .15s; }
+.gauge line.on { stroke: var(--text); }
+.gauge circle { fill: none; stroke: var(--text); stroke-width: 1.5; }
+.gauge.spin .ticks { animation: spin 1.4s linear infinite; transform-origin: 80px 80px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Segmented bar */
+.bars { display: flex; gap: 3px; height: 40px; }
+.bars i { flex: 1; background: var(--off); }
+.bars i.on { background: var(--text); }
+.split { display: flex; justify-content: space-between; margin-top: 8px; font-size: 13px; }
+.bottomRow { margin-top: auto; font-size: 10.5px; gap: 12px; }
+
+/* Signals */
+.kv { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 10.5px; }
+.kv b { font-weight: 500; font-size: 13px; }
+
+/* Input */
+textarea {
+  margin: 8px 0; height: 56px; resize: none; width: 100%;
+  background: transparent; color: var(--text); border: 1px solid var(--line);
+  font: 10.5px/1.35 var(--mono); letter-spacing: .03em; padding: 6px;
+}
+textarea::placeholder { color: #5c5c5c; }
+textarea:focus { outline: none; border-color: var(--dim); }
+
+/* Actions */
+.actions { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
+button {
+  background: transparent; color: var(--text); border: 1px solid #cfcfcf;
+  padding: 9px 6px; font: 12px var(--mono); letter-spacing: .06em; cursor: pointer;
+}
+button:hover:not(:disabled) { background: var(--text); color: var(--panel); }
+button:disabled { opacity: .35; cursor: default; }
+
+/* Text map colors: AI = bright, unsure = mid grey, human = off */
+:root { --unsure: #6e6e6e; }
+.bars i.ai { background: var(--text); }
+.bars i.unsure { background: var(--unsure); }
+.legend { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--dim); }
+.sw { display: inline-block; width: 8px; height: 8px; margin-left: 4px; background: var(--off); }
+.sw:first-child { margin-left: 0; }
+.sw.ai { background: var(--text); }
+.sw.unsure { background: var(--unsure); }
+
+/* Section breakdown row */
+.cell.wide { grid-column: 1 / -1; min-height: 0; border-right: 0; padding-bottom: 12px; }
+.cell.wide .label { margin-bottom: 6px; }
+.sections { list-style: none; margin: 0; padding: 0; max-height: 118px; overflow-y: auto; }
+.sections li {
+  display: grid; grid-template-columns: 24px 62px 28px 1fr; gap: 10px; align-items: baseline;
+  padding: 4px 0; border-top: 1px solid var(--line); font-size: 10.5px;
+}
+.sections li.empty { display: block; color: var(--dim); }
+.sections .tag { color: var(--dim); }
+.sections li.ai .tag { color: var(--text); font-weight: 600; }
+.sections li.unsure .tag { color: #a8a8a8; }
+.sections .snip {
+  color: var(--dim); text-transform: none; letter-spacing: .02em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sections::-webkit-scrollbar { width: 6px; }
+.sections::-webkit-scrollbar-thumb { background: #333; }
+
+.status { grid-column: 1 / -1; padding: 9px 18px; font-size: 10.5px; color: var(--dim); }
+.status.err { color: #ff6b6b; }
