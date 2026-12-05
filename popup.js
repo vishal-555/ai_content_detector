@@ -2,6 +2,8 @@
 // (background.js hands the text to the hidden engine page, offscreen.js), so it keeps
 // going after this popup closes. The toolbar icon shows "..." while a tab's scan runs,
 // then its score. Each tab's last result is kept (chrome.storage.session) until the tab closes.
+// On X, Scan this tab labels each post on the page (x-posts.js), and this popup shows the
+// counts for the page: the "posts view".
 import { labelFor, verdictFor } from './detector.js';
 import { tabKey, samePage, SHORT_WORDS } from './shared.js';
 
@@ -11,8 +13,12 @@ const LABELS = { ai: 'AI', unsure: 'UNSURE', human: 'HUMAN' };
 const DEVICES = { webgpu: 'GPU', wasm: 'CPU' };
 const MAP_NOTE = 'SECTION MAP (ROUGH)';
 const WAITING = 'WAITING FOR ANOTHER SCAN TO FINISH ...';
+const HINT = 'A SCAN KEEPS RUNNING WHEN YOU CLOSE THIS POPUP. THE ICON SHOWS ... UNTIL THE SCORE IS READY.';
+const POSTS_HINT = 'ON X, POSTS OVER 50 WORDS GET A LABEL, ALSO AS YOU SCROLL. CLICK A LABEL FOR DETAILS. RELOAD THE PAGE TO STOP.';
+const RELOADED_HINT = 'THE PAGE WAS RELOADED, SO ITS LABELS ARE GONE. SCAN THIS TAB TO LABEL THE POSTS AGAIN.';
 const $ = (id) => document.getElementById(id);
 const pct = (x) => `${Math.round(x * 100)}%`;
+const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 'S'}`;
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 let tab = null;           // the tab this popup was opened on
@@ -20,6 +26,7 @@ let lastText = '';        // text of the last scan started here, for Compare on 
 let scanning = false;     // a scan of this tab is running or waiting
 let started = false;      // that scan has left the line and is running
 let hasOutcome = false;   // a result or an error is on screen
+let postsView = false;    // the X post counts are on screen
 let engineLoaded = false;
 let notice = '';          // shown on the status line when there is nothing else to show
 let readWords = null;     // word count of the text on screen, for the short-text warning
@@ -61,6 +68,19 @@ function setMap(r) {
     : 'ONE SECTION: THE TEXT IS TOO SHORT FOR A MAP.';
 }
 
+// X posts: each bar is a post, in the order they were found, colored by its label.
+function setPostMap(list) {
+  setWorking(false);
+  const n = list.length;
+  $('bars').querySelectorAll('i').forEach((b, i) => {
+    const k = Math.min(n - 1, Math.floor(((i + 0.5) / N_BARS) * n));
+    const c = list[k];
+    b.className = c.label;
+    b.title = `POST ${k + 1} OF ${n}: ${LABELS[c.label]} (${pct(c.pAI)} AI)${c.partial ? ', SHOWN PART ONLY' : ''}\n${c.preview}`;
+  });
+  $('mapnote').textContent = n > 1 ? `POST MAP: ${n} POSTS. HOVER A BAR.` : 'ONE POST CHECKED.';
+}
+
 // What the scan read: its word count and first words, so a wrong read is easy to see.
 // textContent and title are plain text, so page text can't inject anything.
 function showRead(words, preview) {
@@ -68,10 +88,13 @@ function showRead(words, preview) {
   const shown = readWords !== null && !!preview;
   $('read').hidden = !shown;
   if (!shown) return;
-  $('read').textContent = `READ (${readWords.toLocaleString()} WORD${readWords === 1 ? '' : 'S'}): "${preview}"`;
+  $('read').textContent = `READ (${plural(readWords, 'WORD')}): "${preview}"`;
   $('read').title = preview;
 }
-function showCaution(on) { $('caution').hidden = !on; }
+function showCaution(on, text = 'SHORT TEXT: LESS RELIABLE') {
+  $('caution').textContent = text;
+  $('caution').hidden = !on;
+}
 
 function showVerdict(p) {
   setTone(labelFor(p));
@@ -85,20 +108,68 @@ function showResult(r, note = '') {
   showRead(r.words, r.preview); // first, so the verdict knows whether the text is short
   showVerdict(r.pAI);
   setMap(r);
-  const parts = [`${r.tokens.toLocaleString()} TOKENS`, `${r.sections.length} SECTION${r.sections.length === 1 ? '' : 'S'}`];
+  const parts = [`${r.tokens.toLocaleString()} TOKENS`, plural(r.sections.length, 'SECTION')];
   if (r.truncated) parts.push('FIRST PART ONLY');
+  if (r.partial) parts.push('SHOWN PART ONLY');
   if (note) parts.push(note);
   $('tokens').textContent = parts.join(' / ');
   $('source').textContent = r.source || '--';
+  if (r.fullText) lastText = r.fullText; // an X post opened from its label
+}
+
+// The X post counts for the page. posts = { found, short, foreign, waiting, failed, checked }.
+function showPosts(p, note = '') {
+  clearResult();
+  hasOutcome = true;
+  postsView = true;
+  $('scope').textContent = '(HIGHEST POST)';
+  $('hint').textContent = POSTS_HINT;
+  $('source').textContent = 'X POSTS';
+  readWords = null;
+  const list = p.checked || [];
+  const n = list.length;
+  const count = (label) => list.filter((c) => c.label === label).length;
+  if (n) {
+    const top = Math.max(...list.map((c) => c.pAI));
+    setTone(labelFor(top));
+    $('prob').textContent = pct(top);
+    const ai = count('ai');
+    setLine(ai ? `${ai} OF ${plural(n, 'POST')} LIKELY AI` : `NO POST LIKELY AI (${n} CHECKED)`, 'verdict');
+    showCaution(list.some((c) => c.words < SHORT_WORDS), 'SHORT POSTS: LESS RELIABLE');
+    setPostMap(list);
+  } else if (p.waiting) {
+    setWorking(true);
+    setLine(engineLoaded ? 'CHECKING THE POSTS ...' : 'LOADING MODEL ...');
+  } else {
+    setLine('NO POSTS OVER 50 WORDS HERE YET. SCROLL TO FIND MORE.');
+  }
+  const parts = [`${plural(n, 'POST')} CHECKED`];
+  if (n) parts.push(`${count('ai')} AI, ${count('unsure')} UNSURE, ${count('human')} HUMAN`);
+  if (p.waiting) parts.push(`${p.waiting} WAITING`);
+  if (p.short) parts.push(`${p.short} OF 50 WORDS OR LESS`);
+  if (p.foreign) parts.push(`${p.foreign} NOT IN ENGLISH`);
+  if (p.failed) parts.push(`${p.failed} FAILED`);
+  if (note) parts.push(note);
+  $('tokens').textContent = parts.join(' / ');
+  $('read').hidden = !n;
+  if (n) {
+    const words = list.reduce((a, c) => a + c.words, 0);
+    const newest = list[n - 1].preview;
+    $('read').textContent = `READ (${plural(n, 'POST')}, ${plural(words, 'WORD')}). NEWEST: "${newest}"`;
+    $('read').title = newest;
+  }
 }
 
 function clearResult() {
   hasOutcome = false;
+  postsView = false;
   setTone(null);
   showCaution(false);
   setProgress(0);
   $('prob').textContent = '--';
   $('mapnote').textContent = MAP_NOTE;
+  $('scope').textContent = '(WHOLE TEXT)';
+  $('hint').textContent = HINT;
 }
 
 function showError(message, note = '') {
@@ -142,6 +213,11 @@ async function ask(msg) {
   return r.data;
 }
 
+// Whether this tab's X labels are still on the page. A reload removes them.
+async function labelsAlive() {
+  try { return !!(await chrome.tabs.sendMessage(tab.id, { target: 'posts', type: 'ping' }))?.alive; } catch { return false; }
+}
+
 // Progress and results from the engine page. They arrive only while this popup is open;
 // a result that ends while it is closed is saved, and shown the next time it opens.
 chrome.runtime.onMessage.addListener((msg) => {
@@ -155,8 +231,14 @@ chrome.runtime.onMessage.addListener((msg) => {
   } else if (msg.type === 'ready') {
     showEngine(msg.status);
     if (scanning && started) setLine('ANALYZING ...');
+    else if (postsView && $('line').textContent === 'LOADING MODEL ...') setLine('CHECKING THE POSTS ...');
     else if (!scanning && !hasOutcome) { setProgress(0); setLine(notice || 'READY. SCAN THIS TAB OR PASTE TEXT.'); }
   } else if (msg.type === 'scan-started' && mine) {
+    if (!scanning) { // started somewhere else, such as the right-click item
+      showScanning(false);
+      $('source').textContent = msg.source || '--';
+      showRead(msg.words, msg.preview);
+    }
     started = true;
     setWorking(true);
     setLine(engineLoaded ? 'ANALYZING ...' : 'LOADING MODEL ...');
@@ -175,6 +257,16 @@ chrome.runtime.onMessage.addListener((msg) => {
     $('engine').textContent = 'ERROR';
     if (!hasOutcome && !scanning) setLine(String(msg.error).toUpperCase(), 'err');
   }
+});
+
+// X post counts change as posts are checked and as you scroll. They replace what is on
+// screen only if that is the post counts (or nothing), never a result you are looking at.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'session' || tab?.id == null || scanning) return;
+  const saved = changes[tabKey(tab.id)]?.newValue;
+  if (!saved?.posts || (hasOutcome && !postsView)) return;
+  tab.url = saved.url; // X changes its address without reloading the page
+  showPosts(saved.posts);
 });
 
 /* ---------- Run ---------- */
@@ -198,6 +290,16 @@ async function startScan(kind) {
     // doesn't stop the scan.
     const r = await ask(request);
     if (r.url) tab.url = r.url; // the address the page reported, in case it changed since this popup opened
+    if (r.posts) {
+      // X: the posts are being labeled on the page. Their counts arrive through storage.
+      scanEnded();
+      lastText = '';
+      const key = tabKey(tab.id);
+      const saved = (await chrome.storage.session.get(key))[key];
+      if (saved?.posts && samePage(saved.url, tab.url)) showPosts(saved.posts);
+      else { clearResult(); postsView = true; hasOutcome = true; setLine('LABELING THE POSTS ON THIS PAGE ...'); $('source').textContent = 'X POSTS'; }
+      return;
+    }
     if (r.text) lastText = r.text;
     $('source').textContent = r.source;
     showRead(r.words, r.preview);
@@ -214,7 +316,8 @@ async function startScan(kind) {
 async function compareOnPangram() {
   try {
     let text = lastText || $('paste').value;
-    if (!text.trim()) text = (await ask({ type: 'read-tab', tabId: tab?.id })).text;
+    if (!text.trim()) text = (await ask({ type: 'read-tab', tabId: tab?.id })).text || '';
+    if (!text.trim()) throw new Error('ON X, HIGHLIGHT A POST OR CLICK A POST LABEL FIRST.');
     await navigator.clipboard.writeText(text.trim());
     await chrome.tabs.create({ url: PANGRAM_URL });
   } catch (e) {
@@ -224,14 +327,18 @@ async function compareOnPangram() {
 
 /* ---------- Start ---------- */
 async function init() {
-  // 1. Show this tab's last result or error, if the tab is still on the same page.
+  // 1. Show this tab's last result, error or post counts, if the tab is still on the same page.
   tab = (await chrome.tabs.query({ active: true, currentWindow: true }))[0] ?? null;
   if (tab?.id != null) {
     const key = tabKey(tab.id);
     const saved = (await chrome.storage.session.get(key))[key];
     if (saved && samePage(saved.url, tab.url)) {
-      if (saved.result) showResult(saved.result, `SAVED ${clock(saved.savedAt)}`);
-      else if (saved.error) {
+      if (saved.posts) {
+        showPosts(saved.posts, `UPDATED ${clock(saved.savedAt)}`);
+        if (!(await labelsAlive())) $('hint').textContent = RELOADED_HINT;
+      } else if (saved.result) {
+        showResult(saved.result, `SAVED ${clock(saved.savedAt)}`);
+      } else if (saved.error) {
         showError(`LAST SCAN FAILED: ${saved.error}`, `FAILED ${clock(saved.savedAt)}`);
         $('source').textContent = saved.source || '--';
         showRead(saved.words, saved.preview);

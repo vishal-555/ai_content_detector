@@ -1,12 +1,16 @@
 // End-to-end test of the real extension in Chrome: loads it, serves test articles from a
 // local server (127.0.0.1 only), clicks the toolbar icon, scans, and checks the per-tab
 // memory, the toolbar icon symbols, scans that go on after the popup closes, that the
-// model stays loaded, text boxes, the READ line and the short-text warning.
+// model stays loaded, text boxes, the READ line, the short-text warning, and the X post
+// labels (on test pages built like x.com's older and rebuilt layouts).
 // Uses a fresh temporary Chrome profile.
 //
 // Usage: node test-extension.mjs gpu           (graphics chip, if available)
 //        node test-extension.mjs cpu           (graphics chip disabled: tests the CPU fallback)
 //        node test-extension.mjs gpu offline   (every hostname blocked: proves scans need no internet)
+//        node test-extension.mjs gpu x-live [address]
+//             (only the X labels, on a public x.com page, signed out. Needs the internet, and
+//              the page must have a post over 50 words. Default: https://x.com/karpathy)
 // Chrome path: set CHROME_PATH, or the default Windows install location is used.
 // Each line shows what happened; lines marked FAIL did not match what was expected.
 import puppeteer from 'puppeteer-core';
@@ -17,6 +21,8 @@ import { countWords } from '../shared.js';
 
 const mode = process.argv[2] === 'cpu' ? 'cpu' : 'gpu';
 const offline = process.argv.includes('offline');
+const xLive = process.argv.includes('x-live');
+const xLiveUrl = process.argv.find((a) => /^https:\/\/(x|twitter)\.com\//.test(a)) || 'https://x.com/karpathy';
 const chrome = process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const extPath = fileURLToPath(new URL('..', import.meta.url));
 const corpus = new URL('./corpus/', import.meta.url);
@@ -51,6 +57,67 @@ const site = {
   '/blocks.html': page('Notes', `<nav>Home Notes</nav><main>${paras(read('human_substack.txt')).map((p) => `<div contenteditable="true">${esc(p)}</div>`).join('')}</main>`),
   '/medium.html': article('Medium note', MEDIUM),
 };
+
+// v2.3: X (Twitter) test pages. Their markup copies what matters on x.com: the rebuilt site
+// (checked live, signed out, Dec 2026) wraps each post in a link to /status/ and marks the
+// text with lang and dir="auto"; the older site marks posts with data-testid="tweet" and
+// "tweetText" (from a maintained userscript for it). Clicks on a post "open" it: the page
+// notes where it would have gone in window.__navigatedTo.
+const cut = (f, from, n) => read(f).split(/\s+/).filter(Boolean).slice(from, from + n).join(' ');
+const X = {
+  ai: cut('ai_blog.txt', 0, 80),
+  human: cut('human_substack.txt', 0, 80),
+  short: 'Shipping the new build tonight. Thanks to everyone who tested it this week!',
+  spanish: 'Ayer fuimos al mercado del barrio para comprar fruta, pan y queso para la semana. Había mucha gente porque era sábado, pero los vendedores fueron muy amables y nos dejaron probar casi todo. Al final compramos demasiadas naranjas, así que hoy voy a preparar zumo para toda la familia y quizá una tarta por la tarde si queda tiempo.',
+  moreShown: cut('ai_report.txt', 0, 60),
+  moreFull: read('ai_report.txt').split(/\s+/).filter(Boolean).join(' '),
+  quoteOuter: 'Worth a read.',
+  quoted: cut('ai_essay.txt', 0, 70),
+  later: cut('ai_personal.txt', 0, 75),
+  laterShort: 'Back at my desk. Coffee first, then the inbox.',
+  later2: cut('ai_blog.txt', 100, 70),
+  reply: cut('human_pg_early.txt', 0, 90),
+  oldAi: cut('ai_original.txt', 0, 80),
+  oldHuman: cut('human_pg_goodtaste.txt', 0, 80),
+  oldShort: 'Great thread, saving this for later.',
+  oldQuoteOuter: 'This.',
+  oldQuoted: cut('ai_report.txt', 100, 70),
+  oldMore: cut('human_pg_think.txt', 0, 55),
+};
+const xNewPost = (n, text, { lang = 'en', more = '', quote = '' } = {}) => `<li><div class="flex flex-col"><div role="link" data-href="/user${n}/status/${n}" tabindex="0">`
+  + `<a aria-hidden="true" href="/user${n}/status/${n}" tabindex="-1"></a><article class="flex flex-col gap-1"><div class="flex gap-2"><div class="avatar"></div>`
+  + '<div class="flex flex-col gap-3"><div class="flex flex-col gap-0.5">'
+  + `<div class="head"><a href="/user${n}"><div dir="auto"><span>User ${n}</span></div></a> <a href="/user${n}"><span dir="ltr">@user${n}</span></a> <a href="/user${n}/status/${n}">Dec 4</a></div>`
+  + `<div dir="auto" lang="${lang}" class="whitespace-pre-wrap"><span>${esc(text)}</span>${more ? ` <button lang="en" type="button" class="more" data-full="${esc(more).replace(/"/g, '&quot;')}">Show more</button>` : ''}</div></div>`
+  + (quote ? `<div role="link" data-href="/quoted${n}/status/${n}0" tabindex="0"><article class="flex flex-col"><div class="head"><span dir="auto">Quoted ${n}</span></div><div dir="auto" lang="en" class="line-clamp-5"><span>${esc(quote)}</span></div></article></div>` : '')
+  + '<div role="group" aria-label="3 replies, 12 likes"><button type="button">3</button></div></div></div></article></div></div></li>';
+const xNewPosts = {
+  1: xNewPost(1, X.ai), 2: xNewPost(2, X.human), 3: xNewPost(3, X.short), 4: xNewPost(4, X.spanish, { lang: 'es' }),
+  5: xNewPost(5, X.moreShown, { more: X.moreFull }), 6: xNewPost(6, X.quoteOuter, { quote: X.quoted }),
+  7: xNewPost(7, X.later), 8: xNewPost(8, X.laterShort), 9: xNewPost(9, X.later2), 10: xNewPost(10, X.reply),
+};
+const xNewScript = `<script>
+const posts = ${JSON.stringify(xNewPosts).replace(/</g, '\\u003c')};
+const list = () => document.querySelector('ul');
+window.addPosts = (...ns) => { for (const n of ns) list().insertAdjacentHTML('beforeend', posts[n]); };
+window.redraw = (n) => { document.querySelector('[data-href="/user' + n + '/status/' + n + '"]').closest('li').outerHTML = posts[n]; };
+window.goTo = () => { history.pushState({}, '', '/user1/status/1'); list().innerHTML = posts[1] + posts[10]; };
+document.addEventListener('click', (e) => {
+  const more = e.target.closest('button.more');
+  if (more) { more.parentElement.querySelector('span').textContent = more.dataset.full; more.remove(); return; }
+  const link = e.target.closest('[role="link"][data-href]');
+  if (link) window.__navigatedTo = link.dataset.href;
+});
+</script>`;
+const xOldPost = (n, text, { more = false, quote = '' } = {}) => `<div data-testid="cellInnerDiv"><div><div><article data-testid="tweet" role="article" tabindex="0"><div><div>`
+  + `<div data-testid="User-Name"><a href="/old${n}" role="link"><span>Old ${n}</span></a> <a href="/old${n}/status/${n}" role="link"><time datetime="2026-12-04T10:00:00.000Z">Dec 4</time></a></div>`
+  + `<div><div data-testid="tweetText" lang="en" dir="auto" id="id__t${n}"><span>${esc(text)}</span></div>${more ? '<button data-testid="tweet-text-show-more-link" type="button">Show more</button>' : ''}</div>`
+  + (quote ? `<div id="id__q${n}"><div dir="ltr"><span>Quote</span></div><div tabindex="0" role="link"><div data-testid="User-Name"><span>Quoted ${n}</span></div><div data-testid="tweetText" lang="en" dir="auto"><span>${esc(quote)}</span></div></div></div>` : '')
+  + '<div role="group" aria-label="2 replies"></div></div></div></article></div></div></div>';
+site['/x-new.html'] = page('Home / X', `<main><section><div><ul>${[1, 2, 3, 4, 5, 6].map((n) => xNewPosts[n]).join('')}</ul></div></section></main>${xNewScript}`);
+site['/x-old.html'] = page('Home / X', '<main role="main"><div data-testid="primaryColumn"><section role="region"><div aria-label="Timeline: Your Home Timeline">'
+  + [xOldPost(1, X.oldAi), xOldPost(2, X.oldHuman), xOldPost(3, X.oldShort), xOldPost(4, X.oldQuoteOuter, { quote: X.oldQuoted }), xOldPost(5, X.oldMore, { more: true })].join('')
+  + '</div></section></div></main>');
 const server = http.createServer((req, res) => {
   const body = site[new URL(req.url, 'http://x').pathname];
   res.writeHead(body ? 200 : 404, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -96,6 +163,7 @@ const snap = (p) => p.evaluate(() => {
   return {
     line: t('line'), prob: t('prob'), tokens: t('tokens'), source: t('source'), engine: t('engine'),
     mapnote: t('mapnote'), map: runs.map(([c, n]) => `${c}x${n}`).join(' '), caution: shown('caution'), read: shown('read'),
+    scope: t('scope'), hint: t('hint'),
   };
 });
 const engineStatus = (p) => p.evaluate(async () => (await chrome.runtime.sendMessage({ target: 'offscreen', type: 'status' }))?.data);
@@ -118,6 +186,91 @@ async function waitIdle(p, maxSec = 180) { // until the engine has no scan runni
     if ((Date.now() - t0) / 1000 > maxSec) throw new Error('the engine stayed busy');
     await sleep(250);
   }
+}
+
+// X labels: one entry per label on the page, with the start of the post text it belongs to.
+const xLabels = (pg) => pg.evaluate(() => [...document.querySelectorAll('[data-aitd-label]')].map((h) => ({
+  state: h.getAttribute('data-aitd-label'),
+  score: h.getAttribute('data-aitd-score'),
+  words: Number(h.getAttribute('data-aitd-words')),
+  part: h.hasAttribute('data-aitd-part'),
+  pill: h.shadowRoot?.querySelector('.pill')?.textContent ?? '',
+  title: h.shadowRoot?.querySelector('.pill')?.title ?? '',
+  text: (h.previousElementSibling?.innerText ?? '').replace(/\s+/g, ' ').trim(),
+})));
+async function waitLabels(pg, n, maxSec = 300) { // until there are n labels and none is waiting
+  const t0 = Date.now();
+  for (;;) {
+    const labels = await xLabels(pg);
+    const sec = ((Date.now() - t0) / 1000).toFixed(1);
+    if (labels.length >= n && !labels.some((l) => l.state === 'waiting')) return { labels, sec };
+    if ((Date.now() - t0) / 1000 > maxSec) return { labels, sec: `TIMEOUT after ${sec}` };
+    await sleep(250);
+  }
+}
+const labelOf = (labels, text) => labels.find((l) => l.text.startsWith(text.slice(0, 40)));
+const pillCenter = (pg, text) => pg.evaluate((start) => {
+  const host = [...document.querySelectorAll('[data-aitd-label]')]
+    .find((h) => (h.previousElementSibling?.innerText ?? '').replace(/\s+/g, ' ').trim().startsWith(start));
+  host.scrollIntoView({ block: 'center' });
+  const r = host.shadowRoot.querySelector('.pill').getBoundingClientRect();
+  return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+}, text.slice(0, 40));
+// The popup that the extension opens itself (chrome.action.openPopup), if it does within 8 s.
+const popupOpened = () => browser.waitForTarget((t) => t.url().startsWith(`chrome-extension://${id}/popup.html`), { timeout: 8000 })
+  .then((t) => t.asPage(), () => null);
+
+if (xLive) {
+  // Only the X labels, on the real x.com (signed out, so X shows its rebuilt site).
+  log(`=== X LIVE CHECK: ${xLiveUrl} ===`);
+  const live = await browser.newPage();
+  // x.com may turn away a browser that calls itself headless, so use Chrome's normal name.
+  await live.setUserAgent((await browser.userAgent()).replace('HeadlessChrome', 'Chrome'));
+  await live.setViewport({ width: 1280, height: 2200 });
+  await live.goto(xLiveUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await live.waitForSelector('article', { timeout: 30000 });
+  await sleep(3000);
+  let p = await openPopup(live);
+  await p.click('#scanTab');
+  const { labels, sec } = await waitLabels(live, 1, 240);
+  await sleep(1000);
+  const s = await snap(p);
+  log(`1. ${labels.length} label(s), all done after ${sec}s. Popup: ${s.prob} ${s.line} (${s.tokens}), from ${s.source}`);
+  for (const l of labels) log(`   ${l.pill} (${l.words} words): ${l.text.slice(0, 70)}`);
+  // Every English post text over 50 words (not counting "Show more") has a finished label; no shorter one has a label.
+  const blocks = await live.evaluate(() => [...document.querySelectorAll('article')].flatMap((art) => {
+    const sel = art.matches('[data-testid="tweet"]') ? '[data-testid="tweetText"]' : '[lang][dir="auto"]';
+    return [...art.querySelectorAll(sel)].filter((el) => el.closest('article') === art && !el.closest('a, button')).map((el) => {
+      const more = [...el.querySelectorAll('button')].reduce((n, b) => n + (b.innerText.match(/\S+/g) || []).length, 0);
+      const host = el.nextElementSibling?.hasAttribute('data-aitd-label') ? el.nextElementSibling : null;
+      return { words: (el.innerText.match(/\S+/g) || []).length - more, lang: el.getAttribute('lang') || '', label: host?.getAttribute('data-aitd-label') ?? null };
+    });
+  }));
+  const english = blocks.filter((b) => !b.lang || b.lang.startsWith('en'));
+  log(`   post texts on the page: ${blocks.length} (${english.filter((b) => b.words > 50).length} English ones over 50 words)`);
+  expect(s.source === 'X POSTS' && labels.length > 0, 'the scan labeled posts, and the popup shows the X post counts');
+  expect(english.every((b) => (b.words > 50 ? ['ai', 'unsure', 'human'].includes(b.label) : b.label === null)),
+    'every English post over 50 words has a finished label, and no shorter post has one');
+  await p.close();
+  const before = live.url();
+  const opened = popupOpened();
+  const at = await pillCenter(live, labels[0].text);
+  await live.mouse.click(at.x, at.y);
+  const pop = await opened;
+  await sleep(1500);
+  log(`2. clicked a label: address before ${before}, after ${live.url()}; popup opened: ${!!pop}`);
+  expect(live.url() === before, 'clicking a label does not open the post');
+  if (pop) {
+    await pop.waitForFunction(() => !/STARTING/.test(document.getElementById('engine').textContent), { timeout: 60000 });
+    const ps = await snap(pop);
+    log(`   popup: ${ps.prob} ${ps.line}, from ${ps.source}, ${ps.read.slice(0, 70)}`);
+    expect(ps.source === 'X POST' && ps.prob === `${labels[0].score}%`, 'the popup shows that post\'s scan');
+    await pop.close();
+  } else expect(false, 'the popup opened for the clicked label');
+  await browser.close();
+  server.close();
+  log(failures ? `\n${failures} CHECK(S) FAILED` : '\nALL CHECKS PASSED');
+  process.exit(failures ? 1 : 0);
 }
 
 log(`=== ${mode.toUpperCase()} RUN${offline ? ' (OFFLINE)' : ''} ===`);
@@ -397,6 +550,145 @@ if (mode === 'gpu') {
   log(`    the essay: warning "${s.caution}", icon tooltip: ${essayTip}`);
   expect(s.caution === '' && !/Short text/.test(essayTip), 'no warning for a long text');
   await p.close();
+
+  // ---- v2.3: X (Twitter) post labels and the right-click check ----
+  const tab14 = await browser.newPage();
+  await tab14.goto(`${base}/x-new.html`);
+  p = await openPopup(tab14);
+  const id14 = await tabIdOf(p);
+  await p.click('#scanTab');
+  let w = await waitLabels(tab14, 4);
+  await sleep(1000); // the counts reach the popup through storage
+  s = await snap(p);
+  let labels = w.labels;
+  log(`21. X page (rebuilt layout), Scan this tab: ${labels.length} labels, all done after ${w.sec}s (the model was already loaded)`);
+  for (const l of labels) log(`    ${l.pill} (${l.words} words): ${l.text.slice(0, 50)}`);
+  log(`    popup: ${s.prob} ${s.line} / ${s.tokens} / ${s.read.slice(0, 60)} / from ${s.source}`);
+  const expected = [X.ai, X.human, X.moreShown, X.quoted];
+  expect(labels.length === 4 && expected.every((t) => labelOf(labels, t)?.state.match(/^(ai|unsure|human)$/)),
+    'labels on the 4 English posts over 50 words (one is a quoted post), none on the short post, the quoting post or the Spanish post');
+  expect(labelOf(labels, X.moreShown)?.part && /PART/.test(labelOf(labels, X.moreShown).pill) && !labelOf(labels, X.ai).part,
+    'the post cut by "Show more" is marked PART');
+  expect(s.source === 'X POSTS' && s.scope === '(HIGHEST POST)' && /^4 POSTS CHECKED \//.test(s.tokens)
+    && /2 OF 50 WORDS OR LESS/.test(s.tokens) && /1 NOT IN ENGLISH/.test(s.tokens) && s.read.startsWith('READ (4 POSTS,'),
+  'the popup shows the post counts');
+  const top = String(Math.max(...labels.map((l) => Number(l.score))));
+  expect(await badgeOf(p, id14) === top && /^X posts:/.test(await titleOf(p, id14)), `the icon shows the highest post score: "${await badgeOf(p, id14)}" (tooltip: ${await titleOf(p, id14)})`);
+  await p.screenshot({ path: fileURLToPath(new URL(`${mode}_x_posts.png`, shots)) });
+  await tab14.screenshot({ path: fileURLToPath(new URL(`${mode}_x_page.png`, shots)) });
+  await p.close();
+
+  const aiLabel = labelOf(labels, X.ai);
+  p = await openPopup(tab10); // a tab with no X posts: scan the first post's text as pasted text
+  await p.$eval('#paste', (el, v) => { el.value = v; }, X.ai);
+  await p.click('#scanPaste');
+  await p.waitForFunction(() => /^\d[\d,]* TOKENS \//.test(document.getElementById('tokens').textContent), { timeout: 120000, polling: 200 });
+  s = await snap(p);
+  log(`22. the first post's text, pasted: ${s.prob}; its label: ${aiLabel.score}%`);
+  expect(s.prob === `${aiLabel.score}%`, 'a label gives the same score as a scan of the same text');
+  await p.close();
+
+  await tab14.bringToFront();
+  await tab14.evaluate(() => window.addPosts(7, 8)); // more posts load as you scroll
+  w = await waitLabels(tab14, 5);
+  labels = w.labels;
+  log(`23. two more posts loaded: ${labels.length} labels after ${w.sec}s. New: ${labelOf(labels, X.later)?.pill}; short new post labeled: ${!!labelOf(labels, X.laterShort)}`);
+  expect(labelOf(labels, X.later)?.state.match(/^(ai|unsure|human)$/) && !labelOf(labels, X.laterShort), 'the new long post got a label, the new short one did not');
+  await tab14.evaluate(() => window.redraw(1)); // X removes a post and draws it again
+  let first = null;
+  for (let i = 0; i < 60 && !first; i++) {
+    first = labelOf(await xLabels(tab14), X.ai)?.state ?? null;
+    if (!first) await sleep(50);
+  }
+  log(`    the first post was drawn again: its new label's first state was "${first}"`);
+  expect(first === aiLabel.state, 'a post drawn again gets its label back at once, without a new scan');
+
+  await tab14.evaluate(() => document.querySelector('button.more').click());
+  let opened5 = null;
+  for (let i = 0; i < 240; i++) { // until that label is for the whole post and finished, or 60 s
+    opened5 = labelOf(await xLabels(tab14), X.moreShown);
+    if (opened5 && !opened5.part && /^(ai|unsure|human)$/.test(opened5.state)) break;
+    await sleep(250);
+  }
+  log(`24. clicked "Show more": that label is now ${opened5?.pill} (${opened5?.words} words, full text ${countWords(X.moreFull)})`);
+  expect(opened5 && !opened5.part && opened5.words === countWords(X.moreFull), 'the label now covers the whole post');
+  await sleep(500);
+  p = await openPopup(tab14);
+  s = await snap(p);
+  log(`    popup: ${s.tokens}`);
+  expect(/^5 POSTS CHECKED \//.test(s.tokens), 'the whole post replaced its shown part in the counts');
+  await p.close();
+
+  let opened = popupOpened();
+  let at = await pillCenter(tab14, X.ai);
+  await tab14.mouse.click(at.x, at.y);
+  let pop = await opened;
+  const went = await tab14.evaluate(() => window.__navigatedTo ?? null);
+  log(`25. clicked the first post's label: the post opened: ${went ?? 'no'}; the popup opened: ${!!pop}`);
+  expect(went === null, 'a click on a label does not reach X, so the post does not open');
+  if (pop) {
+    await pop.waitForFunction(() => !/STARTING/.test(document.getElementById('engine').textContent), { timeout: 60000 });
+    s = await snap(pop);
+    log(`    popup: ${s.prob} ${s.line} (${s.tokens}), from ${s.source}, ${s.read.slice(0, 40)}`);
+    expect(s.source === 'X POST' && s.prob === `${aiLabel.score}%` && s.read.startsWith(`READ (${countWords(X.ai)} WORDS)`), 'the popup opened with that post\'s scan');
+    await pop.screenshot({ path: fileURLToPath(new URL(`${mode}_x_post.png`, shots)) });
+    await pop.close();
+  } else expect(false, 'the popup opened for the clicked label');
+
+  await tab14.evaluate((start) => { // highlight the second post's text
+    const block = [...document.querySelectorAll('[lang][dir="auto"]')].find((e) => e.innerText.startsWith(start));
+    const r = document.createRange();
+    r.selectNodeContents(block.querySelector('span'));
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+  }, X.human.slice(0, 40));
+  p = await openPopup(tab14);
+  await scanTab(p);
+  s = await snap(p);
+  log(`26. highlighted the second post on the X page, Scan this tab: ${s.prob} ${s.line}, from ${s.source}, ${s.read.slice(0, 40)}`);
+  expect(isDone(s) && s.source === 'SELECTION' && s.prob === `${labelOf(labels, X.human).score}%`, 'highlighted text is scanned as a selection, with the same score as its label');
+  await tab14.evaluate(() => { getSelection().removeAllRanges(); window.addPosts(9); });
+  await waitLabels(tab14, 6);
+  await sleep(1500);
+  const kept = await snap(p);
+  log(`    a new post was labeled while the popup was open: popup still shows ${kept.source}, ${kept.prob}`);
+  expect(kept.source === 'SELECTION' && kept.prob === s.prob, 'new post counts do not replace a result on screen');
+  await p.close();
+
+  await tab14.evaluate(() => window.goTo()); // open a post: X changes page without reloading
+  w = await waitLabels(tab14, 2);
+  await sleep(500);
+  p = await openPopup(tab14);
+  s = await snap(p);
+  log(`27. X changed page without reloading (${tab14.url().replace(base, '')}): labels ${w.labels.map((l) => l.pill).join(', ')}; popup: ${s.tokens} / ${s.read.slice(0, 70)}`);
+  expect(w.labels.length === 2 && labelOf(w.labels, X.reply) && /^2 POSTS CHECKED \//.test(s.tokens) && s.read.includes(X.reply.slice(0, 30)),
+    'the new page\'s posts are labeled, and the popup counts only them');
+  await p.close();
+
+  const tab15 = await browser.newPage();
+  await tab15.goto(`${base}/x-old.html`);
+  p = await openPopup(tab15);
+  await p.click('#scanTab');
+  w = await waitLabels(tab15, 4);
+  labels = w.labels;
+  await sleep(1000);
+  s = await snap(p);
+  log(`28. X page (older layout): ${labels.length} labels after ${w.sec}s: ${labels.map((l) => l.pill).join(', ')}; popup: ${s.tokens}`);
+  expect(labels.length === 4 && [X.oldAi, X.oldHuman, X.oldQuoted, X.oldMore].every((t) => labelOf(labels, t)?.state.match(/^(ai|unsure|human)$/))
+    && labelOf(labels, X.oldMore).part && !labelOf(labels, X.oldShort) && !labelOf(labels, X.oldQuoteOuter),
+  'labels on the 4 long posts (one quoted, one cut by "Show more" and marked PART), none on the short ones');
+  await p.close();
+  await tab15.reload();
+  p = await openPopup(tab15);
+  s = await snap(p);
+  log(`    after a reload: labels on the page: ${(await xLabels(tab15)).length}; popup hint: ${s.hint}`);
+  expect((await xLabels(tab15)).length === 0 && /RELOADED/.test(s.hint), 'a reload removes the labels, and the popup says so');
+  await p.close();
+
+  const sw = await (await browser.waitForTarget((t) => t.type() === 'service_worker' && t.url().startsWith(`chrome-extension://${id}/`))).worker();
+  const menu = await sw.evaluate(() => new Promise((r) => chrome.contextMenus.update('check-selection', {}, () => r(chrome.runtime.lastError?.message ?? 'ok'))));
+  log(`29. right-click item "Check for AI text": ${menu === 'ok' ? 'registered' : menu}`);
+  expect(menu === 'ok', 'the right-click item exists (Chrome\'s menu itself can\'t be clicked from a test)');
 }
 await browser.close();
 server.close();

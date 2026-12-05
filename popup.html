@@ -7,7 +7,7 @@
 <body>
   <main id="grid" class="grid">
     <section class="cell result">
-      <div class="label">AI PROBABILITY <span class="dim">(WHOLE TEXT)</span></div>
+      <div class="label">AI PROBABILITY <span id="scope" class="dim">(WHOLE TEXT)</span></div>
       <div class="headline">
         <div id="prob" class="big tone">--</div>
         <div class="status">
@@ -40,7 +40,7 @@
         <button id="scanPaste">SCAN PASTED TEXT</button>
         <button id="compare">COMPARE ON PANGRAM</button>
       </div>
-      <div class="hint small dim">A SCAN KEEPS RUNNING WHEN YOU CLOSE THIS POPUP. THE ICON SHOWS ... UNTIL THE SCORE IS READY.</div>
+      <div id="hint" class="hint small dim">A SCAN KEEPS RUNNING WHEN YOU CLOSE THIS POPUP. THE ICON SHOWS ... UNTIL THE SCORE IS READY.</div>
     </section>
   </main>
   <script type="module" src="popup.js"></script>

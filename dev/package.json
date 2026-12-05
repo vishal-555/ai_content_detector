@@ -8,7 +8,8 @@
     "test:detector": "node test-detector.mjs",
     "test:extension": "node test-extension.mjs gpu",
     "test:extension:cpu": "node test-extension.mjs cpu",
-    "test:extension:offline": "node test-extension.mjs gpu offline"
+    "test:extension:offline": "node test-extension.mjs gpu offline",
+    "test:x-live": "node test-extension.mjs gpu x-live"
   },
   "dependencies": {
     "@huggingface/transformers": "4.3.2",
